@@ -31,7 +31,7 @@ et `OPENCODE_ONYXIA_API_KEY`). Le `.env` est chargé automatiquement par `bench.
 python -m bench run --dry-run --seeds 2 --configs C0,C4
 
 # 2) Vrais modèles (opencode requis)
-python -m bench run --model onyxia/qwen3-6-35b-moe --seeds 3 --configs C0,C4
+python -m bench run --model onyxia/qwen4-35b-moe --seeds 3 --configs C0,C4
 
 # 3) Jeux de tâches (voir « Quelles tâches mesurent quoi »)
 python -m bench run --configs C0,C4                 # suite `context` : les 5 tâches (défaut)
@@ -134,7 +134,7 @@ rien d'autre que le workspace poussé n'y existe.
 
 ```bash
 python -m bench run --isolation pod \
-  --model onyxia/qwen3-6-35b-moe --seeds 3 --configs C0,C4
+  --model onyxia/qwen4-35b-moe --seeds 3 --configs C0,C4
 ```
 
 **Image par défaut** (`--pod-image`, `bench.k8s.DEFAULT_POD_IMAGE`) :

@@ -350,7 +350,12 @@ def agent_message(run: RunResult) -> str:
     if not msg:
         raw = t.raw_stdout or ""
         if "[STDERR]" in raw:
-            msg = " ".join(raw.split("[STDERR]", 1)[1].split())[-_MSG_MAX:]
+            out_part, err_part = raw.split("[STDERR]", 1)
+            msg = " ".join(err_part.split())[-_MSG_MAX:]
+            # `kubectl exec` n'ajoute que "command terminated with exit code N" a stderr : la
+            # vraie erreur d'opencode (modele inconnu...) est alors sur stdout (evenement json).
+            if msg.startswith("command terminated with exit code") and out_part.strip():
+                msg = (" ".join(out_part.split())[-_MSG_MAX:] + " | " + msg)[-_MSG_MAX:]
     return msg
 
 

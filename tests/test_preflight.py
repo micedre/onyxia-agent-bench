@@ -201,3 +201,20 @@ def test_agent_model_mismatch_is_caught_without_any_call(agent, model, needle, m
                                           ("claude", "claude-opus-5-5"), ("claude", "opus")])
 def test_consistent_agent_and_model_are_not_flagged(agent, model):
     assert preflight.agent_mismatch(agent, model) == ""
+
+
+def test_opencode_model_served_but_not_declared_in_harness(models_server, tmp_path, monkeypatch):
+    """Liste par la passerelle mais absente de provider.onyxia.models : OpenCode l'a refuse (exit 1)."""
+    from bench import preflight
+    cfg = tmp_path / "opencode.json"
+    cfg.write_text(json.dumps({"provider": {"onyxia": {"models": {"gemma4-26b-moe": {}}}}}))
+    monkeypatch.setattr(preflight, "_HARNESS_OPENCODE_JSON", cfg)
+    r = check_opencode("onyxia/qwen3-8-27b", base_url=models_server, api_key="k")
+    assert not r.ok and "non declare" in r.message and "gemma4-26b-moe" in r.message
+
+
+def test_harness_declares_the_new_models():
+    from bench.preflight import _undeclared_in_harness
+    for m in ("qwen4-35b-moe", "inkling2-mini", "qwen3-8-27b", "gemma4-26b-moe", "qwen3-vl"):
+        assert _undeclared_in_harness(m) == ""
+    assert _undeclared_in_harness("qwen3-6-35b-moe")

@@ -23,7 +23,7 @@ spec:
       - name: agent
         value: claude                 # opencode | claude
       - name: model
-        value: claude-opus-5-5        # opencode : provider/model, ex. onyxia/qwen3-6-35b-moe (vide = defaut)
+        value: claude-opus-5-5        # opencode : provider/model, ex. onyxia/qwen4-35b-moe (vide = defaut)
       - name: suite
         value: context                # context | model | candidate | all
       # - name: tasks                 # decommenter pour des taches precises (remplace suite)

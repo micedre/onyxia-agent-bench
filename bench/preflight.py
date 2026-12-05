@@ -115,6 +115,28 @@ def _model_ids(payload) -> list[str]:
     return ids
 
 
+_HARNESS_OPENCODE_JSON = Path(__file__).resolve().parent.parent / "configs" / "c0_bare" / "opencode.json"
+
+
+def _undeclared_in_harness(model_id: str, cfg_path: Path | None = None) -> str:
+    """Message d'erreur si le modele est servi par la passerelle mais absent de
+    `provider.onyxia.models` de la config du harnais. OpenCode refuse alors le modele (exit 1,
+    zero token) alors que `/models` le liste : le pre-controle passerelle seul ne le voit pas.
+    Vide si le modele est declare ou si la config n'est pas lisible."""
+    cfg_path = cfg_path or _HARNESS_OPENCODE_JSON
+    try:
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        declared = cfg["provider"]["onyxia"]["models"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if model_id in declared:
+        return ""
+    return (f"modele `{model_id}` servi par la passerelle mais non declare dans "
+            f"`provider.onyxia.models` de configs/c0_bare/opencode.json "
+            f"(declares : {', '.join(sorted(declared))}) : OpenCode le refuserait "
+            "(exit 1, zero token).")
+
+
 def check_opencode(model: str, *, base_url: str | None = None, api_key: str | None = None,
                    timeout: int = 20) -> PreflightResult:
     """GET {base}/models (API OpenAI-compatible) : l'endpoint repond-il, la cle est-elle acceptee,
@@ -147,6 +169,9 @@ def check_opencode(model: str, *, base_url: str | None = None, api_key: str | No
                                "non verifiable, pre-controle ignore", skipped=True)
     ids = _model_ids(payload)
     if model_id in ids:
+        undeclared = _undeclared_in_harness(model_id)
+        if undeclared:
+            return PreflightResult(False, undeclared)
         return PreflightResult(True, f"endpoint OK, modele `{model_id}` disponible")
     shown = ", ".join(sorted(ids)[:10]) or "(liste vide)"
     return PreflightResult(False, f"modele `{model_id}` absent de {base_url}/models ; "

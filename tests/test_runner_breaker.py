@@ -181,7 +181,7 @@ def test_preflight_runs_for_real_runs_not_for_dry_runs_and_can_be_skipped(tmp_pa
                         lambda agent, model: calls.append((agent, model)) or pf.PreflightResult(True, "ok"))
     monkeypatch.setattr(cli, "make_driver", lambda agent: FakeDriver(lambda n: "ok"))
     cli.main(_argv(tmp_path / "a", "--agent", "opencode"))
-    assert calls == [("opencode", "onyxia/qwen3-6-35b-moe")]           # modele par defaut controle
+    assert calls == [("opencode", "onyxia/qwen4-35b-moe")]           # modele par defaut controle
     assert "[preflight] OK : ok" in capsys.readouterr().out
     calls.clear()
     cli.main(_argv(tmp_path / "b", "--agent", "opencode", "--no-preflight"))

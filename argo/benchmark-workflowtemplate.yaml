@@ -41,7 +41,7 @@ spec:
         description: "Agent pilote : opencode (modele auto-heberge) ou claude (claude -p, frontier)."
       - name: model
         value: ""
-        description: "opencode : provider/model (vide = defaut du harnais, onyxia/qwen3-6-35b-moe). claude : identifiant COMPLET du modele (OBLIGATOIRE) : claude-opus-5-5, pas opus-5.5 ; un alias (opus, sonnet, haiku) marche aussi. Le run verifie le modele par un appel minuscule avant de lancer la moindre cellule."
+        description: "opencode : provider/model (vide = defaut du harnais, onyxia/qwen4-35b-moe). claude : identifiant COMPLET du modele (OBLIGATOIRE) : claude-opus-5-5, pas opus-5.5 ; un alias (opus, sonnet, haiku) marche aussi. Le run verifie le modele par un appel minuscule avant de lancer la moindre cellule."
       - name: suite
         value: context
         enum: [context, model, candidate, all]

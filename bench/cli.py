@@ -171,7 +171,7 @@ def cmd_run(args):
             raise SystemExit("--dry-run n'a pas de driver mock pour --agent claude")
         if not args.model:
             raise SystemExit("--model est requis avec --agent claude (ex. claude-opus-5-5)")
-    args.model = args.model or "onyxia/qwen3-6-35b-moe"
+    args.model = args.model or "onyxia/qwen4-35b-moe"
 
     # Pre-controle AVANT de creer le moindre Secret/Job : un modele mal nomme ou une cle refusee
     # donnent 50 cellules identiques (1 tour, 0 token) qu'on ne decouvre qu'a la fin.
@@ -274,7 +274,7 @@ def cmd_compare(args):
 
 def cmd_preflight(args):
     from bench.preflight import run_preflight
-    model = args.model or ("onyxia/qwen3-6-35b-moe" if args.agent == "opencode" else None)
+    model = args.model or ("onyxia/qwen4-35b-moe" if args.agent == "opencode" else None)
     if not model:
         raise SystemExit("--model est requis avec --agent claude (ex. claude-opus-5-5)")
     res = run_preflight(args.agent, model)
@@ -302,7 +302,7 @@ def main(argv=None):
                     help="agent pilote : opencode (defaut) ou claude (`claude -p`, modele "
                          "frontier de reference ; les couches sont traduites, cf. bench/agents.py)")
     pr.add_argument("--model", default=None,
-                    help="opencode : provider/model (defaut onyxia/qwen3-6-35b-moe) ; "
+                    help="opencode : provider/model (defaut onyxia/qwen4-35b-moe) ; "
                          "claude : identifiant de modele Claude (obligatoire)")
     pr.add_argument("--seeds", type=int, default=3)
     pr.add_argument("--workers", type=int, default=4,
