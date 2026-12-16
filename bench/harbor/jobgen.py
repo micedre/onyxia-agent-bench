@@ -98,6 +98,9 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
         cfg = {
             "job_name": job_name, "jobs_dir": str(jobs_dir),
             "n_samples": seeds, "n_concurrent_trials": workers,
+            # demarrage d'environnement : 600 s x 3 = 1800 s, au-dela de l'attente du pod du
+            # sandbox (1500 s : tirage a froid de l'image, jusqu'a 18 min et plus constate)
+            "environment_build_timeout_multiplier": 3.0,
             "retry": {"max_retries": 1, "include_exceptions": ["EnvironmentStartTimeoutError"]},
             "override_error_policy": BENCH_ERROR_POLICY,
             "environment": {"import_path": SANDBOXES[sandbox], "kwargs": env_kwargs},

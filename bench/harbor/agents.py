@@ -249,7 +249,8 @@ class _BenchAgent:
         try:
             res = await environment.exec(
                 "cat /sys/fs/cgroup/memory.peak 2>/dev/null; echo; "
-                "grep -E '^oom_kill ' /sys/fs/cgroup/memory.events 2>/dev/null", timeout_sec=30)
+                "grep -E '^(max|oom|oom_kill) ' /sys/fs/cgroup/memory.events 2>/dev/null",
+                timeout_sec=30)
         except Exception:  # noqa: BLE001 - conteneur mort : rien a lire
             return {}
         out: dict[str, int] = {}
@@ -257,8 +258,13 @@ class _BenchAgent:
             parts = line.split()
             if len(parts) == 1 and parts[0].isdigit():
                 out["memory_peak_bytes"] = int(parts[0])
-            elif len(parts) == 2 and parts[0] == "oom_kill" and parts[1].isdigit():
-                out["oom_kills"] = int(parts[1])
+            elif len(parts) == 2 and parts[1].isdigit():
+                # max : fois ou le plafond a ete atteint (recuperation forcee) ; oom : OOM dus
+                # au plafond du conteneur (et non a la memoire du noeud) ; oom_kill : processus tues
+                key = {"max": "memory_max_hits", "oom": "cgroup_ooms",
+                       "oom_kill": "oom_kills"}.get(parts[0])
+                if key:
+                    out[key] = int(parts[1])
         return out
 
     async def _fetch(self, environment: BaseEnvironment, name: str) -> str:

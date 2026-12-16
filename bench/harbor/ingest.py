@@ -132,7 +132,7 @@ def trial_record(trial: Path, tasks: dict[str, TaskSpec]) -> tuple[dict, list[st
     k8s_death = _text(trial / "k8s_failure__agent.txt").strip()
     if k8s_death:
         rec["k8s_agent_failure"] = k8s_death[:MSG_MAX]
-    for key in ("memory_peak_bytes", "oom_kills"):
+    for key in ("memory_peak_bytes", "memory_max_hits", "cgroup_ooms", "oom_kills"):
         if isinstance(meta.get(key), int):
             rec["metrics"][key] = meta[key]
     rec.update({"trial": trial.name, "started_at": res.get("started_at"),

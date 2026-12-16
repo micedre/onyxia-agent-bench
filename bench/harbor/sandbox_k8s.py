@@ -99,16 +99,21 @@ class OnyxiaK8sOptions(EnvironmentOptions):
     run_id: str = Field(default="harbor", description="Valeur du label bench/run-id.")
     campaign: str | None = Field(default=None,
                                  description="Valeur du label bench/campaign (defaut : run_id).")
-    # Tirage a froid de l'image sur un noeud neuf : ~2 min 25 s (phase 0), > 3 min constate en
-    # phase 4. Reste sous le delai de demarrage de Harbor (600 s), qui masquerait sinon notre
-    # diagnostic (k8s_failure__<role>.txt).
-    ready_timeout_sec: int = Field(default=420, description="Attente max du pod Ready.")
+    # Tirage a froid de l'image sur un noeud neuf : ~2 min 25 s (phase 0), > 3 min (phase 4),
+    # > 18 min sur deux noeuds (phase 6 : 6 essais perdus sur 50). Doit rester sous le delai de
+    # demarrage de Harbor (build_timeout_sec x environment_build_timeout_multiplier : 1800 s
+    # dans les jobs generes, cf. jobgen), qui masquerait sinon notre diagnostic.
+    ready_timeout_sec: int = Field(default=1500, description="Attente max du pod Ready.")
     max_lifetime_sec: int = Field(
         default=4 * 3600, description="Duree de vie max du pod (sleep + activeDeadlineSeconds).")
+    # Memoire : 1Gi/4Gi comme l'ancien harnais jusqu'a la phase 6, ou ~9 % des pods agents ont
+    # ete tues (OOMKilled) contre ~0,1 % historiquement, pics des survivants jusqu'a 3,3 Gi.
+    # 2Gi demandes (pic median observe ~1,8 Gi : placement sur un noeud qui les a) et 8Gi de
+    # plafond.
     cpu_request: str = "500m"
-    mem_request: str = "1Gi"
+    mem_request: str = "2Gi"
     cpu_limit: str = "2"
-    mem_limit: str = "4Gi"
+    mem_limit: str = "8Gi"
 
 
 def detect_namespace(explicit: str | None) -> str | None:
