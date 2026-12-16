@@ -255,18 +255,23 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         ns = detect_namespace(opts.namespace)
         if not ns:
             raise SystemExit("namespace k8s introuvable : passer --ek namespace=<ns>")
-        rights = [("create", "jobs"), ("delete", "jobs"), ("create", "pods/exec")]
+        # `kubectl auth can-i create pods/exec` lit « le pod NOMME exec » : une sous-ressource
+        # se demande par --subresource (constate en phase 6 avec le compte de service d'Argo,
+        # qui n'a pas le droit de creer des pods ; le test sous un compte d'admin passait).
+        rights = [("create", "jobs", None), ("delete", "jobs", None), ("create", "pods", "exec")]
         if opts.secret_keys:
-            rights += [("create", "secrets"), ("delete", "secrets")]
+            rights += [("create", "secrets", None), ("delete", "secrets", None)]
             try:
                 secret_data_from_env(opts.secret_keys, os.environ)
             except ValueError as e:
                 raise SystemExit(f"Secret de l'agent : {e}") from e
-        for verb, res in rights:
-            r = subprocess.run(["kubectl", "auth", "can-i", verb, res, "-n", ns],
-                               capture_output=True, text=True, timeout=20, check=False)
+        for verb, res, sub in rights:
+            argv = ["kubectl", "auth", "can-i", verb, res, "-n", ns]
+            if sub:
+                argv.append(f"--subresource={sub}")
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=20, check=False)
             if r.stdout.strip() != "yes":
-                raise SystemExit(f"droits k8s insuffisants : `kubectl auth can-i {verb} {res}` "
+                raise SystemExit(f"droits k8s insuffisants : `{' '.join(argv[1:])}` "
                                  f"-> {r.stdout.strip() or r.stderr.strip()}")
         sweep_run_jobs(ns, opts.run_id)
 

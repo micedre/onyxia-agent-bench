@@ -211,8 +211,11 @@ def test_preflight_checks_rights_keys_and_sweeps_only_this_run(fake_kubectl, mon
     OnyxiaK8sEnvironment.preflight({"namespace": "ns", "run_id": "run 1",
                                     "secret_keys": ["OPENCODE_ONYXIA_API_KEY"]})
     calls = [argv for argv, _ in fake_kubectl()]
-    checked = {(a[2], a[3]) for a in calls if a[:2] == ["auth", "can-i"]}
-    assert checked == {("create", "jobs"), ("delete", "jobs"), ("create", "pods/exec"),
+    checked = {(a[2], a[3], *[x for x in a[4:] if x.startswith("--subresource")])
+               for a in calls if a[:2] == ["auth", "can-i"]}
+    # sous-ressource par --subresource : `pods/exec` voudrait dire « le pod nomme exec »
+    assert checked == {("create", "jobs"), ("delete", "jobs"),
+                       ("create", "pods", "--subresource=exec"),
                        ("create", "secrets"), ("delete", "secrets")}
     (sweep,) = [a for a in calls if a[:2] == ["delete", "jobs"]]
     selector = sweep[sweep.index("-l") + 1]
