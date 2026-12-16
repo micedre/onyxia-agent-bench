@@ -242,6 +242,25 @@ class _BenchAgent:
         local.write_text(json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         await environment.upload_file(local, (AGENT_LOGS / AGENT_META).as_posix())
 
+    async def _memory(self, environment: BaseEnvironment) -> dict[str, int]:
+        """Pic memoire du conteneur et nombre de kills OOM (cgroup v2), apres l'agent : pour
+        savoir a quelle distance de la limite du pod tournent les essais (phase 6 : des pods
+        agents tues par SIGKILL). Vide si illisible ou si le conteneur est deja mort."""
+        try:
+            res = await environment.exec(
+                "cat /sys/fs/cgroup/memory.peak 2>/dev/null; echo; "
+                "grep -E '^oom_kill ' /sys/fs/cgroup/memory.events 2>/dev/null", timeout_sec=30)
+        except Exception:  # noqa: BLE001 - conteneur mort : rien a lire
+            return {}
+        out: dict[str, int] = {}
+        for line in res.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 1 and parts[0].isdigit():
+                out["memory_peak_bytes"] = int(parts[0])
+            elif len(parts) == 2 and parts[0] == "oom_kill" and parts[1].isdigit():
+                out["oom_kills"] = int(parts[1])
+        return out
+
     async def _fetch(self, environment: BaseEnvironment, name: str) -> str:
         local = self.logs_dir / name
         try:
@@ -280,7 +299,8 @@ class _BenchAgent:
         meta = self._meta(
             argv=shown, env=self._env(), exit_code=result.return_code, agent_s=agent_s,
             assistant_turns=transcript.assistant_turns, tokens_total=transcript.tokens_total,
-            outcome=type(failure).__name__ if failure else "ok")
+            outcome=type(failure).__name__ if failure else "ok",
+            **await self._memory(environment))
         try:
             await self._write_meta(environment, meta)
         except Exception as e:  # noqa: BLE001 - la classification prime sur le televersement

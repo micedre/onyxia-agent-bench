@@ -129,6 +129,12 @@ def trial_record(trial: Path, tasks: dict[str, TaskSpec]) -> tuple[dict, list[st
     rec = build_rec(task_id, config, 0, run, GradeReport(checks), metrics)
     if not checks:
         rec["axis_scores"] = {}
+    k8s_death = _text(trial / "k8s_failure__agent.txt").strip()
+    if k8s_death:
+        rec["k8s_agent_failure"] = k8s_death[:MSG_MAX]
+    for key in ("memory_peak_bytes", "oom_kills"):
+        if isinstance(meta.get(key), int):
+            rec["metrics"][key] = meta[key]
     rec.update({"trial": trial.name, "started_at": res.get("started_at"),
                 "exception_type": exc_type, "agent": meta.get("agent"), "model": model,
                 "files_changed": report.get("files_changed", []),

@@ -252,3 +252,32 @@ def test_exec_exports_the_bench_paths(tmp_path, fake_kubectl):
     for line in ("BENCH_WORKDIR=/tmp/bench-cell", "BENCH_LOGS_DIR=/logs",
                  "BENCH_LIB=/opt/bench-lib", "BENCH_SANDBOX_ROLE=agent"):
         assert line in script.splitlines()
+
+
+def test_container_death_is_recorded_before_deletion(tmp_path):
+    """Pod agent tue en cours d'essai : la raison donnee par Kubernetes (OOMKilled...) est
+    gardee dans k8s_failure__agent.txt avant la suppression du Job. Rien pour un pod sain."""
+    import json as _json
+    env = _env(tmp_path, role="agent")
+    env._pod_name = "pod-1"
+    calls = []
+
+    def pod(terminated):
+        state = {"terminated": terminated} if terminated else {"running": {}}
+        return _json.dumps({"spec": {"nodeName": "boss15"}, "status": {
+            "phase": "Failed" if terminated else "Running",
+            "containerStatuses": [{"name": "cell", "state": state}]}}).encode()
+
+    async def fake_run(argv, **kw):
+        calls.append(argv)
+        return 0, current["pod"], b""
+    env._run = fake_run
+    current = {"pod": pod(None)}
+    asyncio.run(env._record_container_death())
+    assert not (tmp_path / "trial" / "k8s_failure__agent.txt").exists()
+    current["pod"] = pod({"reason": "OOMKilled", "exitCode": 137,
+                          "finishedAt": "2026-12-16T13:23:51Z"})
+    asyncio.run(env._record_container_death())
+    text = (tmp_path / "trial" / "k8s_failure__agent.txt").read_text()
+    assert "reason=OOMKilled exitCode=137" in text and "node=boss15" in text
+    assert calls[0][:4] == ["kubectl", "get", "pod", "pod-1"]

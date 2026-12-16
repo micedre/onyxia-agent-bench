@@ -28,6 +28,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import os
 import re
 import secrets
@@ -400,7 +401,36 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
     async def stop(self, delete: bool):
         if not delete:
             return
+        await self._record_container_death()
         await self._delete_job()
+
+    async def _record_container_death(self) -> None:
+        """Conteneur mort en cours d'essai (OOM : avec cgroup v2 Kubernetes tue tout le
+        conteneur, `sleep` compris - constate en phase 6) : garder la raison donnee par
+        Kubernetes AVANT de supprimer le Job, qui l'efface. Rien si le pod est sain."""
+        if not self._pod_name:
+            return
+        try:
+            rc, out, _ = await self._run(["kubectl", "get", "pod", self._pod_name, "-n",
+                                          self._namespace, "-o", "json"], timeout_sec=30)
+            if rc != 0:
+                return
+            pod = json.loads(out)
+            dead = [(c.get("name"), c["state"]["terminated"])
+                    for c in pod.get("status", {}).get("containerStatuses", [])
+                    if (c.get("state") or {}).get("terminated")]
+            if not dead:
+                return
+            lines = [(f"pod={self._pod_name} phase={pod['status'].get('phase')} "
+                      f"node={pod.get('spec', {}).get('nodeName')}")]
+            lines += [f"conteneur {name} termine : reason={t.get('reason')} "
+                      f"exitCode={t.get('exitCode')} startedAt={t.get('startedAt')} "
+                      f"finishedAt={t.get('finishedAt')} message={t.get('message') or ''}"
+                      for name, t in dead]
+            self._failure_report_path().write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.logger.warning("; ".join(lines))
+        except Exception as e:  # noqa: BLE001 - diagnostic best-effort, ne bloque pas l'arret
+            self.logger.warning(f"etat du pod non lu : {e!r}")
 
     # ------------------------------------------------------------------ exec
     def _exec_argv(self, *remote: str, stdin: bool = True) -> list[str]:
