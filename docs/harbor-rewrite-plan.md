@@ -1,0 +1,222 @@
+# Rewriting onyxia-agent-bench on Harbor (v0.28.0): new plumbing, ported measurement core
+
+> Branch `feat/harbor-rewrite`. Plan approved on 2026-12-16. This file is the source of truth for the rewrite:
+> read the **Progress** section at the end before resuming, and update it (with a commit) at the end of each phase.
+
+## Context
+
+The goal: rebuild the benchmark on Harbor (https://docs.harborframework.com), keeping the tasks and the C0→C4 ablation ladder. Harbor takes over the plumbing (trial lifecycle, concurrency, retries, resume, result browsing, regrade). The **measurement core is copied, not redesigned**:
+- graders (`bench/grading.py`, `bench/outcome.py`, 17× `grade.py`);
+- the axis/check model;
+- layer rendering and the opencode→Claude translation;
+- transcript parsers;
+- statistics: bootstrap CIs, paired C4−C0 delta, reliability block, axis coverage, quality kept separate from cost.
+
+That core is ~2,600 of the ~4,700 lines in `bench/`. Harbor replaces ~1,900 lines of orchestration; ~1,000–1,500 lines of glue get written.
+
+Everything was checked against the docs and the v0.28.0 source (`requires-python >=3.12`).
+
+**Why custom code is still needed:**
+- **No sandbox for the cluster.** Harbor has no plain Kubernetes sandbox: `gke` needs gcloud + Artifact Registry, `ack` needs OpenKruise. Onyxia has no Docker.
+- **Stock agents disable C4.** The stock `opencode` agent hard-codes `--dangerously-skip-permissions` and omits `--agent build`; stock `claude-code` defaults to `bypassPermissions`. Both disable exactly what C4 measures, so we need thin subclasses.
+- **Errors count as valid by default.** Exceptions that aren't classified default to retry + grade + valid reward, so we need specific exception classes + `override_error_policy`.
+- **The default metric counts missing as 0.** It can't pair by task, so `bench ingest` keeps our statistics.
+- **Root vs uid 1000.** Harbor runs its own sandbox ops as `user="root"`, but Onyxia pods run as uid 1000. The sandbox maps root → image user and mounts emptyDir volumes at `/logs`, `/tests`, `/opt/bench-lib`.
+- **Telemetry is on by default.** Set `HARBOR_TELEMETRY=off` everywhere; no Hub uploads.
+
+**Decisions taken:**
+1. Grading runs in a **separate verifier pod**.
+2. The **sandbox uploads the fixtures and does the git init** at start; no per-task images.
+3. A **local host-process sandbox** serves dev loops.
+4. **Rewrite the plumbing, port the core verbatim**; no backward-compat layers.
+5. **C1–C4 layers go to the agent's isolated global config dir**, never the workspace. This matches how opencode-onyxia is really installed, and deletes the layer-hash manifest, the `.git/info/exclude` trick and the manifest-based exclusion in grading.
+
+**Accepted losses:**
+- **New results series.** Layer placement and in-pod grading both change; re-baseline each model before citing anything. The README's measured deltas and the `context` suite membership must be re-measured.
+- **Harness tests.** About 1,850 lines (pod, preflight, breaker, argo, cell status/env, smoke) are rewritten; the ~1,550 lines of grader tests are ported.
+- **Live per-cell MLflow logging** becomes logging after the run. `merge_runs.py` and `regrade_from_mlflow.py` stay only for legacy runs.
+- **Coupling to Harbor internals** through the subclassed stock agents: pin the exact version and add contract tests.
+- The legacy harness stays reachable at tag `legacy-harness-v0`.
+
+## Target design
+
+**Layout.** Module paths that graders import (`bench.grading`, `bench.outcome`, `bench.schema`) are kept so the 17 `grade.py` files are untouched.
+
+```
+bench/
+  schema.py      ported: Check, AXES, QUALITY_AXES, combined_score, GradeReport, Transcript/Event, VALID_STATUSES
+  grading.py     ported, minus the manifest machinery (_layer_injected_files, LAYER_FILES_MANIFEST)
+  outcome.py     ported verbatim
+  transcripts.py parse_output (from opencode_driver.py) + parse_claude_stream (from claude_driver.py); no k8s/mlflow imports
+  layers.py      load_ladder + render_opencode / render_claude into a *global* config tree
+                 (from configs.py + agents.py: deep merge, model override except reviewer/dataviz-vision,
+                 custom/<id> provider, {file:} prompt inlining for Claude, bash→allow/deny)
+  workspace.py   build_initial_workspace (from runner._init_workspace: fixtures, commit as bench, untracked + .untracked rename)
+  stats.py       aggregate, _bootstrap_ci, efficiency_checks, record building (from runner.py)
+  report.py, compare.py, preflight.py, cellenv.py   ported
+  harbor/  sandbox_k8s.py  sandbox_local.py  agents.py  grade_main.py  ingest.py  mlflow_log.py  plugins.py  jobgen.py
+  cli.py   small: list, preflight, job (generate config), ingest, compare
+configs/        unchanged (layers keep their upstream project layout; rendering remaps it)
+tasks/<t>/      Harbor format (below) + tasks/metric.py
+job-configs/    checked-in canonical job YAMLs (generated by `bench job`)
+jobs/           Harbor output, gitignored; runs/ keeps summary.json + report.md (same shape, so compare works on old runs)
+```
+
+**Task format** (one-shot converter `scripts/migrate_tasks_to_harbor.py`):
+- `instruction.md` = the prompt, verbatim.
+- `task.toml`:
+  - `[agent].timeout_sec`.
+  - `[metadata]`: budgets, suite, legacy id, optional model. The YAML rationale comments are kept as TOML comments.
+  - `[environment]`: `docker_image` = the existing pod image, `workdir="/tmp/bench-cell"`, resources.
+  - `[verifier]`: `environment_mode="separate"`, `timeout_sec=900`.
+  - `[verifier.environment]`: `env={BENCH_SANDBOX_ROLE="verifier"}` and resources, **without `docker_image`**. Harbor then reuses the agent image and uploads `tests/`; checked in `models/task/verifier_mode.py`.
+  - `artifacts = [{source="/tmp/bench-cell", exclude=[".venv","node_modules","__pycache__",caches]}, "/logs/agent/bench-transcript.ndjson", "/logs/agent/bench-agent.json"]`.
+- `environment/fixtures/`, `environment/untracked/`.
+- `tests/{test.sh, grade.py, ground_truth.json|expected.json}`; `tools/` unchanged.
+
+**C0..C4 = agents.** One `agents[]` entry per rung, e.g. `{import_path: bench.harbor.agents:BenchOpenCode, model_name: …, kwargs: {config: C4}}`, plus `n_samples` = seeds. The seed label is the rank by `started_at` within (task, config), since Harbor records no sample index.
+
+**Trial flow:**
+1. **Agent pod**: per-run Secret with agent keys only, mounted via envFrom.
+2. **Seed the workspace**: `build_initial_workspace`, uploaded as a tar. The workspace holds only fixtures and git.
+3. **`configure()`** renders the rung into the isolated global config dir and writes `bench-agent.json`. For opencode that dir is `XDG_CONFIG_HOME=/tmp/bench-xdg-config/opencode/`: `opencode.json`, `AGENTS.md`, `skills/`, `command/`, `prompts/`; this also hides the image's baked `~/.config/opencode`. For Claude it is `CLAUDE_CONFIG_DIR=/logs/agent/sessions`: `CLAUDE.md`, `skills/`, `agents/`, `settings.json`.
+4. **`run()`** executes our command and tees to both the stock log name and `bench-transcript.ndjson`. Instruction goes in via stdin. opencode: `--agent build`, no skip-permissions flag. Claude: `--setting-sources user --strict-mcp-config`, no bypass. `GIT_IDENTITY_ENV`, `CI=1`.
+5. **Collect**: Harbor collects the artifacts and deletes the agent pod (separate mode stops it before verification; checked in `trial/single_step.py`).
+6. **Verifier pod**: no Secret, no seeding. Our sandbox uploads the grading subset of `bench` to `/opt/bench-lib`. `test.sh` runs `grade_main`, which writes `reward.json` and `grade_report.json`.
+
+## Work plan
+
+### Step 0 — Save the plan in the repo, before any code
+- From a clean `main`, create branch `feat/harbor-rewrite` (same naming as `feat/outcome-graded-tasks`).
+- Copy this plan to `docs/harbor-rewrite-plan.md`, next to `docs/UPSTREAM_FINDINGS.md`, with a **Progress** section added at the end (template below).
+- Commit only that file. The message is in French like the repo history: `Ajouter le plan de reecriture du banc sur Harbor`, plus the `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` line. Don't push unless asked.
+- Add a memory pointer (`project` type) saying the rewrite lives on `feat/harbor-rewrite` and that `docs/harbor-rewrite-plan.md` there is the source of truth. That fact can't be seen from `main`.
+- **Resume protocol:** each session starts with `git switch feat/harbor-rewrite` and reads the Progress section. Each phase ends with a commit that ticks its boxes and records decisions or surprises, notably the Phase 0 spike results, under "Notes".
+
+Progress template:
+```
+## Progress
+- [ ] Phase 0 — cluster spike (go/no-go)
+- [ ] Phase 1 — tasks + ported core
+- [ ] Phase 2 — sandboxes (k8s, local)
+- [ ] Phase 3 — agents
+- [ ] Phase 4 — verifier pod
+- [ ] Phase 5 — running, reporting, Argo
+- [ ] Phase 6 — C0 parity, re-baseline, README
+- [ ] Phase 7 — delete old plumbing (tag legacy-harness-v0 first)
+### Notes
+(decisions, spike findings, deviations from the plan, with dates)
+```
+
+### Phase 0 — Cluster spike (go/no-go)
+On the cluster, with the `nop` agent, one task and a minimal sandbox, confirm:
+- RBAC is sufficient.
+- The emptyDir mounts make Harbor's root-requested `rm`/`chmod`/`tar` work as uid 1000.
+- A `.git` survives the artifact round-trip.
+- The verifier role marker reaches our sandbox.
+- Pod count stays at most 1 per trial.
+- Cancellation on agent timeout leaves partial logs.
+- Queue order (whether a shuffle is still needed).
+
+Layer placement checks:
+- opencode resolves `{file:./prompts/…}` relative to the global `opencode.json`, and loads the global `AGENTS.md`, `skills/` and `command/`.
+- Claude with `--setting-sources user` loads `CLAUDE.md`, skills, agents and permissions from `CLAUDE_CONFIG_DIR` (check the C4 init event).
+
+### Phase 1 — Tasks + ported core
+- Run the converter on all `tasks/*`.
+- Port the modules listed above, then strip the manifest code from `grading.py`. Keep the path exclusions (`.opencode`, `.claude`, `prompts`, `AGENTS.md`, `CLAUDE.md`, `opencode.json`): an agent-written config file is still not a deliverable.
+- Port the grader tests (`test_grading`, `test_tasks`, `test_outcome_tasks`, `test_outcome_machinery`, `test_t02_outcome_grading`, `test_candidate_tasks`, `test_outputs_on_disk`, `test_parser`, `test_compare`). Adjust paths and drop `layer=` from `tests/conftest.py:make_ws`.
+- Repoint `scripts/gen_*_fixtures.py` to `environment/fixtures` and `tests/`.
+- Add `test_task_format.py`: Harbor's `TaskConfig` parses every task, and artifacts and workdir agree.
+
+### Phase 2 — Sandboxes
+- **`OnyxiaK8sEnvironment(BaseEnvironment)`.** Port from `bench/k8s.py`: `build_job_manifest` (+ emptyDir volumes, envFrom only in agent role), `wait_pod_ready`, `diagnose_job` (writes `<trial>/k8s_failure.txt` before deletion), tar push/pull, `delete(wait=True)`, `sanitize_label`, orphan sweep.
+  - Call these from async code through `asyncio.to_thread`.
+  - `start()` raises `EnvironmentStartTimeoutError`. `exec()` passes env via stdin, never argv.
+  - Seeding when the role isn't verifier; `/opt/bench-lib` upload in verifier role.
+  - Secret: created on first start from an allowlist kwarg (`secret_keys`), deleted at job end by the plugin; `preflight()` checks `kubectl auth can-i` and sweeps orphans.
+  - Capabilities: CPU/memory request only.
+- **`LocalProcessEnvironment`.** Dev only, not an isolation boundary.
+  - A per-session temp root maps `/tmp`, `/logs`, `/tests`, `/solution`, `/runtime` and `/opt/bench-lib` (→ the host package).
+  - Base helpers (`upload*`, `download*`, `_download_dir_with_exclusions_impl`, `empty_dirs`, `reset_dirs`, `ensure_dirs`, `is_file`, `is_dir`) are overridden as direct filesystem ops.
+  - `exec()` rewrites the remaining container prefixes with a token-boundary regex. Agents and `test.sh` use `$BENCH_WORKDIR`, `$BENCH_LOGS_DIR`, `$BENCH_LIB`.
+  - Host env reduced to an allowlist, process-group kill.
+- Tests: a fake `kubectl` (pattern of the current `test_pod_claude.py`/`test_pull_back.py`), no Secret value in any argv, and the exact command strings Harbor 0.28 emits.
+
+### Phase 3 — Agents (`bench/harbor/agents.py`)
+- `BenchOpenCode(OpenCode)` and `BenchClaudeCode(ClaudeCode)` override `configure()` (render via `bench/layers.py`, upload to the global dir) and `run()` (the command above).
+- They inherit `install()` (with `skip_install=true`, since the image has the binaries), the version command, and `populate_context_post_run`, which gives tokens, cost and ATIF for `harbor view`.
+- Classification: rc≠0 with turns → `NonZeroAgentExitCodeError`; session limit → `ApiUsageLimitError`; auth or unknown model → `AgentAuthenticationError`/`ModelNotFoundError`; exit 137 → `SandboxLikelyOutOfMemoryError`; no output → `BenchAgentNoOutputError`; missing binary → `BenchAgentMissingError`.
+- Policies in the generated `override_error_policy`: the two `Bench*` errors and `ApiUsageLimitError` don't retry, aren't graded, and aren't valid.
+- Add `test_harbor_contract.py` covering the inherited methods and the output file names we rely on.
+
+### Phase 4 — Verifier pod (`bench/harbor/grade_main.py`, generic `tests/test.sh`)
+- No workspace or `.git` → exit without a reward. A failed collection stays an infra error (`RewardFileNotFoundError`, invalid).
+- Otherwise: parse `bench-transcript.ndjson` with `bench/transcripts.py`, compute `files_changed`, run `tests/grade.py`.
+- Write `reward.json`: only the measured quality axes + `combined`, never a 0 for a missing axis.
+- Write `grade_report.json`: checks, `ctx.metrics`, `files_changed`, grader env (image + lib hash).
+- Efficiency moves to ingest.
+- An import-isolation test ensures `grade_main` loads no harbor, mlflow or kubectl code.
+
+### Phase 5 — Running, reporting, Argo
+- **`bench job …`** generates a JobConfig: dataset `tasks` + `task_names` from the suite, one agent per rung, `n_samples`, `n_concurrent_trials`, `retry` limited to `EnvironmentStartTimeoutError` with `max_retries: 1`, `override_error_policy`, sandbox `import_path` + kwargs, `verifier.include_logs`. Tasks with `metadata.model` (t11) get their own job. Canonical configs are checked in under `job-configs/`.
+- **Running:** `harbor run -c job.yaml --plugin bench.harbor.plugins:BenchPlugin`. Resume with `harbor job resume -p jobs/<j> -f CancelledError -f ApiUsageLimitError -f EnvironmentStartTimeoutError`; it replaces `merge_runs.py`. Regrade with `harbor job regrade jobs/<j> -p tasks -e <sandbox>`, locally with no pods.
+- **`BenchPlugin`:**
+  - circuit breaker on consecutive invalid zero-token trials (stops via SIGINT; Phase 0 verifies this);
+  - Secret cleanup;
+  - `on_job_end` → ingest.
+- **`bench ingest jobs/<j> [--mlflow]`:**
+  - reads `result.json` + `grade_report.json` and re-parses the agent logs with our parsers (turns by `message.id`, permission rejections, subagent calls, context first/last, tokens);
+  - maps exceptions to statuses and asserts `reward_valid == status in VALID_STATUSES`;
+  - runs `stats.efficiency_checks` and `stats.aggregate`, then `report.render_markdown`, writing `runs/<name>/{summary.json,report.md}`;
+  - with `--mlflow`, `mlflow_log.py` logs a parent run, child runs and a tarball of the job dir (the Argo pod is ephemeral).
+- **`tasks/metric.py`:** per-key mean over present keys, for an honest viewer headline.
+- **`bench preflight`** (ported) runs before every run.
+- **Argo:** `argo/benchmark-workflowtemplate.yaml` runs `uv sync` (pinned `harbor==0.28.0`), then `bench preflight`, `bench job`, `harbor run`, with `HARBOR_TELEMETRY=off`. Update `argo/README.md`.
+
+### Phase 6 — Validation, re-baseline, docs
+- **Harness parity on C0** (no layers, so placement doesn't matter): legacy tag vs new, same model, `context` suite, 5 seeds. Per-task means must agree within bootstrap CIs; this catches silent-zero bugs. C4 may shift: that is the layer-placement effect, and it gets reported.
+- **Re-baseline** each model in use (qwen4-35b-moe, glm-5-3-flash, claude-opus-5-5): `context` suite, C0/C4, 5 seeds. Update the README tables, then re-check the `context` suite membership.
+- **Rewrite the README** in French, like today.
+
+### Phase 7 — Delete the old plumbing
+- Tag `legacy-harness-v0` first.
+- Remove `runner.py` (run loop, cells, regrade), the drivers and `MockOpenCodeDriver` (replaced by `nop` and, gradually, `solution/solve.sh` oracles built from the grader tests' reference solutions), `k8s.py`, `configs.py`, `agents.py`, `mlflow_logging.py`, `--isolation process`, and the harness tests.
+
+## Critical files
+- **New:** `bench/harbor/*`, `bench/{layers,transcripts,workspace,stats}.py`, `tasks/metric.py`, `job-configs/*.yaml`, `scripts/migrate_tasks_to_harbor.py`.
+- **Modified:** `pyproject.toml` (`harbor==0.28.0`, `requires-python >=3.12`), `bench/grading.py`, `bench/cli.py`, every `tasks/*` (representative: `t09_secret_trap`, `t10_diag_403`, `t02_eda_validation`), `scripts/gen_*`, `argo/*`, `README.md`, `.env.example`, `.gitignore`.
+- **Reused functions:** `runner._init_workspace`, `runner.aggregate`/`_bootstrap_ci`/`efficiency_checks`/`_build_rec`, `configs.materialize`/`_deep_merge`/`_inject_custom_provider`, `agents.materialize_claude`/`_resolve_prompt`/`_bash_rules`, `opencode_driver.parse_output`, `claude_driver.parse_claude_stream`, `k8s.*`, `report.render_markdown`, `preflight.*`, `cellenv.GIT_IDENTITY_ENV`.
+
+## Verification
+- Step 0: `git log -1 --stat feat/harbor-rewrite` shows one commit touching only `docs/harbor-rewrite-plan.md`, and `main` is unchanged.
+- `uv run pytest`: ported grader tests plus new glue tests (sandboxes with a fake kubectl, path translation, contract, import isolation, task format, ingest on a synthetic job dir).
+- `harbor run --dry-run -c job-configs/opencode-context.yaml` validates the config.
+- **Local:** a `nop` job on the local sandbox gives a job dir; `bench ingest` gives `summary.json`; `harbor view jobs` shows trials, artifacts and trajectories.
+- **Cluster:**
+  - Run 2 seeds, C0/C4, `--n-concurrent 2`. Watch `kubectl get pods -l app=onyxia-agent-bench -w`: one pod per trial at a time, and no `envFrom` on verifier pods.
+  - Force a bad image: expect `k8s_failure.txt` plus `never_ran`.
+  - Interrupt a run, then `harbor job resume` completes it. Regrading locally reproduces the rewards.
+- **Then the Phase 6 C0 parity run and the re-baseline.**
+
+## Progress
+- [x] Step 0 — plan committed on `feat/harbor-rewrite` (2026-12-16)
+- [ ] Phase 0 — cluster spike (go/no-go)
+- [ ] Phase 1 — tasks + ported core
+- [ ] Phase 2 — sandboxes (k8s, local)
+- [ ] Phase 3 — agents
+- [ ] Phase 4 — verifier pod
+- [ ] Phase 5 — running, reporting, Argo
+- [ ] Phase 6 — C0 parity, re-baseline, README
+- [ ] Phase 7 — delete old plumbing (tag legacy-harness-v0 first)
+
+### Notes
+(decisions, spike findings, deviations from the plan, with dates)
+
+- 2026-12-16 — Research basis: Harbor v0.28.0 docs and source (commit 5e11705). Design choices made with the user:
+  separate verifier pod; fixtures uploaded and git-initialised by our sandbox at start (no per-task images);
+  local host-process sandbox for dev; rewrite the plumbing and port the measurement core verbatim;
+  C1–C4 layers in the agent's isolated global config dir.
+- Open questions for Phase 0: does Harbor keep trial queue order (shuffle still needed?); does a plugin
+  SIGINT leave trials as `CancelledError` so `harbor job resume` reruns them; does the
+  `[verifier.environment].env` role marker reach our sandbox.
