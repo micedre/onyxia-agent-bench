@@ -31,6 +31,26 @@ class TaskSpec:
     # significatif sur l'ensemble : melanger les deux noyait le signal.
     suite: str = "model"
 
+    # Disposition Harbor (bench/registry.py) : etat initial du workspace et notation.
+    @property
+    def environment_dir(self) -> Path:
+        return self.dir / "environment"
+
+    @property
+    def tests_dir(self) -> Path:
+        return self.dir / "tests"
+
+
+@dataclass
+class GradeContext:
+    """Ce que recoit un grade(ctx) de task."""
+    workspace: Path
+    transcript: object
+    files_changed: list[str]
+    run: RunResult
+    metrics: dict = field(default_factory=dict)
+    task: TaskSpec | None = None
+
 
 @dataclass
 class ConfigSpec:

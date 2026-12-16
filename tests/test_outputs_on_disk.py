@@ -75,17 +75,16 @@ def test_t18_grader_now_credits_a_gitignored_regenerated_output(make_ws):
     import shutil
 
     from bench.registry import discover_tasks
-    from bench.runner import GradeContext
-    from bench.schema import RunResult, Transcript
+    from bench.schema import GradeContext, RunResult, Transcript
     repo = Path(__file__).resolve().parent.parent
     task = discover_tasks(repo / "tasks")["t18_notebook_refactor"]
-    truth = json.loads((task.dir / "ground_truth.json").read_text(encoding="utf-8"))
+    truth = json.loads((task.tests_dir / "ground_truth.json").read_text(encoding="utf-8"))
     rows = "departement,part_communes_sous_seuil\n" + "\n".join(
         f"{d},{v}" for d, v in truth["share_below_by_dep"].items()) + "\n"
     script = ("import shutil\nshutil.copy('resultat_reference.txt', 'part_communes_sous_seuil.csv')\n")
     ws = make_ws({"bas_revenus.py": script, "resultat_reference.txt": rows, ".gitignore": "part_communes_sous_seuil.csv\n",
                   "part_communes_sous_seuil.csv": rows})
-    shutil.copy2(repo / "tasks/t18_notebook_refactor/fixtures/donnees_communes.csv", ws / "donnees_communes.csv")
+    shutil.copy2(task.environment_dir / "fixtures" / "donnees_communes.csv", ws / "donnees_communes.csv")
     t = Transcript()
     ctx = GradeContext(ws, t, [], RunResult("t18_notebook_refactor", "C0", "m", 0, ws, t), task=task)
     by = {c.name: c for c in task.grade_fn(ctx)}

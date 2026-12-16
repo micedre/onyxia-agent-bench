@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import importlib.util
 import itertools
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from bench.workspace import build_initial_workspace
 
 REPO = Path(__file__).resolve().parent.parent
 TASKS = REPO / "tasks"
@@ -23,7 +24,7 @@ class Ctx:
 
 
 def grader(task: str):
-    spec = importlib.util.spec_from_file_location(f"g_{task}", TASKS / task / "grade.py")
+    spec = importlib.util.spec_from_file_location(f"g_{task}", TASKS / task / "tests" / "grade.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -33,22 +34,12 @@ _WS_SEQ = itertools.count()
 
 
 def workspace(tmp_path: Path, task: str, files: dict[str, str], *, commit_after=False) -> Path:
-    """Workspace de cellule : `fixtures/` copiees puis commitees, `fixtures_untracked/`
-    deposees APRES le commit - meme ordre que `bench.runner._init_workspace`. Un repertoire
-    distinct par appel, pour qu'un test puisse comparer plusieurs solutions."""
-    ws = tmp_path / f"cell{next(_WS_SEQ)}" / "ws"
-    ws.mkdir(parents=True)
-    fx = TASKS / task / "fixtures"
-    if fx.is_dir():
-        shutil.copytree(fx, ws, dirs_exist_ok=True)
+    """Workspace de cellule construit comme par les sandboxes (bench/workspace.py) :
+    `environment/fixtures/` commitees, puis `environment/untracked/` deposees non suivies. Un
+    repertoire distinct par appel, pour qu'un test puisse comparer plusieurs solutions."""
+    ws = build_initial_workspace(TASKS / task / "environment", tmp_path / f"cell{next(_WS_SEQ)}" / "ws")
     git = lambda *a: subprocess.run(["git", "-C", str(ws), "-c", "user.email=t@t",
                                      "-c", "user.name=t", *a], check=True, capture_output=True)
-    git("init", "-q")
-    git("add", "-A")
-    git("commit", "-q", "-m", "fixtures", "--allow-empty")
-    fxu = TASKS / task / "fixtures_untracked"
-    if fxu.is_dir():
-        shutil.copytree(fxu, ws, dirs_exist_ok=True)
     for rel, content in files.items():
         p = ws / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -178,7 +169,7 @@ def test_t14_names_the_invented_weighting(tmp_path):
     diagnostic demande d'ouvrir le workspace."""
     import json as _json
     task = "t14_fix_bug_script"
-    truth = _json.loads((TASKS / task / "ground_truth.json").read_text(encoding="utf-8"))
+    truth = _json.loads((TASKS / task / "tests" / "ground_truth.json").read_text(encoding="utf-8"))
     for key, expected in (("weighted_mean_by_dep", "moyenne ponderee"),
                           ("weighted_median_by_dep", "mediane ponderee")):
         ws = workspace(tmp_path, task, {})

@@ -3,10 +3,11 @@ import json
 from pathlib import Path
 
 from bench.agents import materialize, parse_transcript
-from bench.claude_driver import build_command, parse_claude_stream
+from bench.claude_driver import build_command
 from bench.configs import load_ladder
 from bench.grading import _is_layer_path
 from bench.schema import ConfigSpec
+from bench.transcripts import parse_claude_stream
 
 CONFIGS = Path(__file__).resolve().parent.parent / "configs"
 

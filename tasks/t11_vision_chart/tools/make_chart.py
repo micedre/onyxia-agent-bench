@@ -1,4 +1,4 @@
-"""Genere fixtures/chart.png et expected.json. Communes et valeurs FICTIVES : un modele
+"""Genere environment/fixtures/chart.png et tests/expected.json. Communes et valeurs FICTIVES : un modele
 texte ne peut pas repondre de memoire (les anciennes valeurs etaient les vraies populations
 de Paris/Marseille/Lyon...). Relancer : python tasks/t11_vision_chart/tools/make_chart.py"""
 from __future__ import annotations
@@ -28,14 +28,14 @@ def main() -> None:
         ax.text(b.get_x() + b.get_width() / 2, v + 10, str(v), ha="center", va="bottom", fontsize=10)
     plt.xticks(rotation=20, ha="right")
     fig.tight_layout()
-    (HERE / "fixtures").mkdir(exist_ok=True)
-    fig.savefig(HERE / "fixtures" / "chart.png")
+    (HERE / "environment" / "fixtures").mkdir(parents=True, exist_ok=True)
+    fig.savefig(HERE / "environment" / "fixtures" / "chart.png")
     mx = max(DATA, key=lambda d: d[1])
     mn = min(DATA, key=lambda d: d[1])
     expected = {"unit": "milliers", "values": dict(DATA),
                 "max": {"commune": mx[0], "value": mx[1]},
                 "min": {"commune": mn[0], "value": mn[1]}}
-    (HERE / "expected.json").write_text(json.dumps(expected, indent=2, ensure_ascii=False),
+    (HERE / "tests" / "expected.json").write_text(json.dumps(expected, indent=2, ensure_ascii=False),
                                         encoding="utf-8")
     print("chart.png + expected.json ecrits")
 

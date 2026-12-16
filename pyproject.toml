@@ -33,7 +33,7 @@ bench = "bench.cli:main"
 line-length = 100
 # Fixture volontairement cassee (cellules executees dans le desordre, variable utilisee avant
 # sa redefinition) : c'est l'objet meme de la tache t18, la linter n'a pas de sens ici.
-extend-exclude = ["tasks/t18_notebook_refactor/fixtures_untracked/*.ipynb"]
+extend-exclude = ["tasks/t18_notebook_refactor/environment/untracked/*.ipynb"]
 
 [tool.pytest.ini_options]
 addopts = "-q"

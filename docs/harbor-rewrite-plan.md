@@ -202,7 +202,7 @@ Layer placement checks:
 ## Progress
 - [x] Step 0 — plan committed on `feat/harbor-rewrite` (2026-12-16)
 - [x] Phase 0 — cluster spike (go/no-go): **GO** (2026-12-16; findings in Notes, material in `spike/`)
-- [ ] Phase 1 — tasks + ported core
+- [x] Phase 1 — tasks + ported core (2026-12-16; see Notes)
 - [ ] Phase 2 — sandboxes (k8s, local)
 - [ ] Phase 3 — agents
 - [ ] Phase 4 — verifier pod
@@ -274,3 +274,58 @@ Plan adjustments (to apply in later phases):
 - Env note: `tests/test_tasks.py::test_t07_frontmatter_and_layer_template_ignored` fails on this
   machine on `main` too (local Quarto render) — pre-existing, unrelated. Suite on this branch:
   283 passed + 9 new, 1 pre-existing failure.
+
+#### 2026-12-16 — Phase 1 results
+Done:
+- `scripts/migrate_tasks_to_harbor.py` converted the 21 tasks (one-shot; kept for the record).
+  Checks: each `instruction.md` is byte-identical to the old `prompt`; every YAML comment is kept
+  as a TOML comment; the 87 moved files (fixtures, graders, ground truth) are pure git renames
+  (R100); Harbor's `Task.is_valid_dir` accepts all 21. `tools/` and `scripts/gen_*` point at
+  `environment/fixtures/` and `tests/`, and re-running them reproduces the committed fixtures
+  byte for byte (parquet and png included) — except t23 `src/pipeline.py`, whose committed copy
+  was hand-edited after generation (warning header + import order). That predates this work and
+  the committed version was kept. Regenerating t23 would drop the header.
+- Ported core, no Harbor/k8s/MLflow imports (`tests/test_core_isolation.py`):
+  - `bench/transcripts.py`: both parsers, verbatim, plus `parse_transcript`.
+  - `bench/stats.py`: efficiency, record building, `aggregate`, bootstrap, breaker predicate. Public
+    names: `bootstrap_ci`, `build_rec`, `crashed_rec`, `transcript_metrics`, `MSG_MAX`.
+  - `bench/layers.py`: ladder, merge, model override, custom provider, Claude translation, plus
+    `render_opencode` / `render_claude` into the global config dir and a `tree_digest`.
+  - `GradeContext` moved to `bench/schema.py`.
+  - `bench/registry.py` reads `task.toml` + `instruction.md` + `tests/grade.py`.
+- Generic notation: one canonical `bench/harbor/test.sh` (calls `bench.harbor.grade_main`, written
+  in Phase 4), copied into each `tests/`, plus `tests/.harborignore` (`__pycache__/`).
+  `migrate_tasks_to_harbor.py --sync` re-copies it and resets `docker_image` to
+  `bench.k8s.DEFAULT_POD_IMAGE`. `tests/test_task_format.py` fails while a copy diverges.
+- New tests: `test_task_format.py` (Harbor parses every task; image, workdir, separate verifier,
+  artifacts, metadata, test.sh; ground truth never under `environment/`), `test_layers.py`,
+  `test_core_isolation.py`. The grader tests are ported to the new paths (they build workspaces
+  with `bench/workspace.py`). Suite: 439 passed, 1 pre-existing failure (t07 Quarto, see above).
+
+Deviations from the plan (decided while doing it):
+- **The legacy harness stays runnable on this branch until Phase 7**, on the same task files:
+  - `registry.py` serves both harnesses, and `runner._init_workspace` calls `build_initial_workspace`.
+  - `configs.materialize` / `agents.materialize_claude` are thin wrappers over `bench/layers.py`.
+    Their output is byte-identical to before for C0..C4 × {opencode, opencode+model,
+    opencode+custom, claude}: 20 combinations, manifest and `.git/info/exclude` included.
+  - The new global render equals the trees verified in the pod in Phase 0 (C4: 59 opencode
+    files, 51 Claude files), and `test_layers.py` pins global == legacy content, up to the path
+    remap.
+  - Why: the Phase 6 C0 parity run can use both harnesses on identical task files, and the
+    suite stays green meanwhile.
+- **Manifest machinery in `grading.py` kept until Phase 7**, not stripped now. Stripping it while
+  the legacy harness still writes layers into the workspace would silently change legacy C1–C4
+  grades. With Harbor no manifest is written, so the mechanism is inert. Its constant moved into
+  `grading.py` (grading now imports only `bench.schema`). `conftest.make_ws(layer=...)` stays too.
+- **No per-task resources in `task.toml`.** CPU/memory stay sandbox kwargs, set per run like the
+  legacy CLI flags (500m/1Gi requests, 2/4Gi limits). This also avoids Harbor's resource-mode
+  validation, which our sandbox does not implement yet. To revisit in Phase 2 if a task needs more.
+- `docker_image` is repeated in each `task.toml`: Harbor has no job-level image. The single source
+  stays `bench.k8s.DEFAULT_POD_IMAGE`, enforced by test and restored by `--sync`.
+
+Seen, not fixed (pre-existing):
+- `scripts/gen_task_fixtures.py` still has generators for removed tasks (t15, t16, t19, t20, t24).
+  Run without `--tasks`, it recreates their folders: always pass `--tasks`.
+- `tests/test_t02_outcome_grading.py::test_leading_zero_loss_is_caught_but_medians_still_credited`
+  failed once in a full run and then passed in 3 runs (alone and in full suites). It re-executes a
+  script through `uv`, so it is probably timing-sensitive. Watch it.

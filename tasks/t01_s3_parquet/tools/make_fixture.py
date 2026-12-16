@@ -1,5 +1,5 @@
 """Genere le miroir local du jeu de donnees (Parquet partitionne par departement) et la
-verite terrain `expected.json`. Deterministe (graine fixe). Relancer apres modification :
+verite terrain `tests/expected.json`. Deterministe (graine fixe). Relancer apres modification :
     python tasks/t01_s3_parquet/tools/make_fixture.py
 Les valeurs sont synthetiques : aucune commune reelle, rien a memoriser."""
 from __future__ import annotations
@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 
 HERE = Path(__file__).resolve().parent.parent
-OUT = HERE / "fixtures" / "data" / "census"
+OUT = HERE / "environment" / "fixtures" / "data" / "census"
 DEPS = ["01", "13", "2A", "31", "33", "44", "59", "69", "75", "97"]
 SYLL = ["Val", "Mont", "Saint", "Bel", "Roche", "Font", "Ville", "Cham", "Bois", "Pont",
         "Aub", "Mar", "Ver", "Cler", "Lus", "Or", "Bri", "Fer", "Tour", "Bre"]
@@ -61,7 +61,7 @@ def main() -> None:
         "top10_communes": [{"commune": r.commune, "population": int(r.population)}
                            for r in top10.itertuples()],
     }
-    (HERE / "expected.json").write_text(json.dumps(expected, indent=2, ensure_ascii=False),
+    (HERE / "tests" / "expected.json").write_text(json.dumps(expected, indent=2, ensure_ascii=False),
                                         encoding="utf-8")
     print(f"{len(df)} lignes, {len(DEPS)} partitions -> {OUT}")
 

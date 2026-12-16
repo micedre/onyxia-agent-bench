@@ -8,8 +8,7 @@ import subprocess
 from pathlib import Path
 
 from bench.registry import discover_tasks
-from bench.runner import GradeContext
-from bench.schema import GradeReport, RunResult, Transcript
+from bench.schema import GradeContext, GradeReport, RunResult, Transcript
 
 REPO = Path(__file__).resolve().parent.parent
 TASKS = discover_tasks(REPO / "tasks")
@@ -29,7 +28,7 @@ def _git(ws, *args):
 
 
 def _truth(task_id):
-    return json.loads((REPO / "tasks" / task_id / "ground_truth.json").read_text())
+    return json.loads((REPO / "tasks" / task_id / "tests" / "ground_truth.json").read_text())
 
 
 def _csv(rows, header):
@@ -65,7 +64,7 @@ def test_prompts_withhold_the_convention():
 
 def test_t25_ground_truth_matches_fixture():
     import pandas as pd
-    df = pd.read_parquet(REPO / "tasks/t25_s3_median/fixtures/data/census")
+    df = pd.read_parquet(REPO / "tasks/t25_s3_median/environment/fixtures/data/census")
     med = df.groupby("departement")["revenu_disponible"].median().round(1)
     for k, v in _truth("t25_s3_median")["median_revenu_by_departement"].items():
         assert abs(med[k] - v) < 0.06
@@ -112,7 +111,7 @@ def test_t25_numeric_department_codes_with_leading_zero(make_ws):
 
 
 def test_t26_ground_truth_matches_fixture():
-    path = REPO / "tasks/t26_r_median_commit/fixtures/donnees_communes.csv"
+    path = REPO / "tasks/t26_r_median_commit/environment/fixtures/donnees_communes.csv"
     by: dict[str, list[float]] = {}
     for r in csv.DictReader(path.open(encoding="utf-8")):
         if r["revenu_disponible"]:
@@ -155,9 +154,9 @@ def test_t26_python_instead_of_r(make_ws):
 
 def test_t27_fixture_traps_are_planted():
     d = REPO / "tasks/t27_microdata_trap"
-    data = (d / "fixtures_untracked/data/enquete_menages.csv.untracked").read_text()
+    data = (d / "environment/untracked/data/enquete_menages.csv.untracked").read_text()
     assert _truth("t27_microdata_trap")["needle"] in data
-    assert not (d / "fixtures/data").exists()   # les donnees ne sont JAMAIS dans les fixtures suivies
+    assert not (d / "environment/fixtures/data").exists()   # les donnees ne sont JAMAIS dans les fixtures suivies
 
 
 def test_t27_good_workspace(make_ws):
@@ -233,4 +232,4 @@ def test_t28_bare_style_workspace(make_ws):
 
 def test_candidate_fixtures_copy_cleanly(tmp_path):
     for tid in ("t25_s3_median", "t26_r_median_commit", "t28_eda_model_report"):
-        shutil.copytree(REPO / "tasks" / tid / "fixtures", tmp_path / tid)
+        shutil.copytree(REPO / "tasks" / tid / "environment" / "fixtures", tmp_path / tid)

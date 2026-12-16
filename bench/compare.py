@@ -17,7 +17,7 @@ import statistics
 from pathlib import Path
 
 from bench.report import _fmt, _fmt_int, _table
-from bench.runner import _bootstrap_ci
+from bench.stats import bootstrap_ci as _bootstrap_ci
 from bench.schema import VALID_STATUSES
 
 

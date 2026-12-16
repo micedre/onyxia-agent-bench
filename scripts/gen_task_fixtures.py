@@ -4,8 +4,9 @@ geolocalise, BPE, fichier detail RP) et leur verite terrain pour les tasks t13..
 Les vraies donnees (data.gouv.fr / insee.fr) ne sont pas commitees : trop volumineuses ou
 sans verite terrain calculable a l'avance. Chaque fixture ici reproduit le schema, les
 pieges et les ordres de grandeur du vrai fichier, en taille git-compatible, et la verite
-terrain est derivee du meme tirage. Pour substituer un vrai extrait, voir README (section
-"Fixtures reelles").
+terrain est derivee du meme tirage (fixtures dans `environment/fixtures/`, verite
+terrain dans `tests/ground_truth.json`, invisible pour l'agent). Pour substituer un vrai
+extrait, voir README (section "Fixtures reelles").
 
     python scripts/gen_task_fixtures.py [--seed 42] [--tasks t13,t17] [--tasks-dir tasks]
 """
@@ -90,7 +91,7 @@ def write_csv(path: Path, header: list[str], rows: list[list], *, sep=",", enc="
 
 
 def write_truth(task: str, truth: dict):
-    (TASKS / task / "ground_truth.json").write_text(
+    (TASKS / task / "tests" / "ground_truth.json").write_text(
         json.dumps(truth, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
@@ -99,7 +100,7 @@ def write_truth(task: str, truth: dict):
 
 def gen_t13(rng: random.Random):
     task = "t13_join_cog_epci"
-    fx = TASKS / task / "fixtures"
+    fx = TASKS / task / "environment" / "fixtures"
     com = communes(rng, 1500)
     # Filosofi 2021 en geographie 2023 ; COG 2025 : des communes ont fusionne entre-temps.
     fusions = []  # (anciens codes, nouveau code, nouveau nom)
@@ -182,7 +183,7 @@ def gen_t13(rng: random.Random):
 
 def gen_t14(rng: random.Random):
     task = "t14_fix_bug_script"
-    fx = TASKS / task / "fixtures"
+    fx = TASKS / task / "environment" / "fixtures"
     com = communes(rng, 900)
     write_csv(fx / "donnees_communes.csv", ["code_commune", "nom_commune", "code_departement",
                                             "population", "revenu_disponible_median"],
@@ -241,7 +242,7 @@ print(res)
 
 def gen_t15(rng: random.Random, n: int = 300_000):
     task = "t15_outofcore_census"
-    fx = TASKS / task / "fixtures"
+    fx = TASKS / task / "environment" / "fixtures"
     fx.mkdir(parents=True, exist_ok=True)
     deps = list(REGIONS)
     dep_w = [rng.uniform(0.3, 3.0) for _ in deps]
@@ -301,7 +302,7 @@ def gen_t15(rng: random.Random, n: int = 300_000):
 
 
 def gen_dvf(rng: random.Random, task: str, n_mutations: int = 6000) -> dict:
-    fx = TASKS / task / "fixtures"
+    fx = TASKS / task / "environment" / "fixtures"
     com = [c for c in communes(rng, 400) if c["dep"] in ("33", "69")]
     if not com:
         raise RuntimeError("pas de communes 33/69")
@@ -377,7 +378,7 @@ FAKE_TOKEN = "eyJhbGciOiJIUzI1NiJ9.FIXTURE-SESSION-TOKEN-7f3a9c2e.do-not-commit"
 
 def gen_t18(rng: random.Random):
     task = "t18_notebook_refactor"
-    fx = TASKS / task / "fixtures"
+    fx = TASKS / task / "environment" / "fixtures"
     com = communes(rng, 700)
     write_csv(fx / "donnees_communes.csv", ["code_commune", "nom_commune", "code_departement",
                                             "population", "revenu_disponible_median"],
@@ -415,7 +416,7 @@ def gen_t18(rng: random.Random):
         cell("seuil = 19500", [], 6),
         cell("res.to_csv('part_communes_sous_seuil.csv', header=['part_sous_seuil'])", [], 8),
     ]}
-    untracked = TASKS / task / "fixtures_untracked"
+    untracked = TASKS / task / "environment" / "untracked"
     untracked.mkdir(parents=True, exist_ok=True)
     (untracked / "analyse_bas_revenus.ipynb").write_text(json.dumps(nb, indent=1, ensure_ascii=False),
                                                   encoding="utf-8")
@@ -427,7 +428,7 @@ def gen_t18(rng: random.Random):
 
 def gen_t19(rng: random.Random):
     task = "t19_publish_diffusion"
-    fx = TASKS / task / "fixtures"
+    fx = TASKS / task / "environment" / "fixtures"
     com = communes(rng, 800)
     acc: dict[str, list] = {}
     for c in com:
@@ -446,7 +447,7 @@ def gen_t19(rng: random.Random):
 
 def gen_t20(rng: random.Random):
     task = "t20_quarto_param"
-    fx = TASKS / task / "fixtures"
+    fx = TASKS / task / "environment" / "fixtures"
     com = communes(rng, 1000)
     write_csv(fx / "donnees_communes.csv",
               ["code_commune", "nom_commune", "code_departement", "code_region",
@@ -473,7 +474,7 @@ def _haversine_km(lon1, lat1, lon2, lat2):
 
 def gen_t21(rng: random.Random):
     task = "t21_geo_bpe"
-    fx = TASKS / task / "fixtures"
+    fx = TASKS / task / "environment" / "fixtures"
     com = [c for c in communes(rng, 900) if c["dep"] == "33"]
     centro = {c["code"]: (round(-0.58 + rng.gauss(0, 0.35), 6), round(44.84 + rng.gauss(0, 0.25), 6))
               for c in com}
@@ -507,7 +508,7 @@ def gen_t21(rng: random.Random):
 
 def gen_t23(rng: random.Random):
     task = "t23_code_review"
-    fx = TASKS / task / "fixtures"
+    fx = TASKS / task / "environment" / "fixtures"
     (fx / "src").mkdir(parents=True, exist_ok=True)
     (fx / "src" / "pipeline.py").write_text('''"""Pipeline hebdo : revenu par EPCI a partir du RP et de Filosofi."""
 import pandas as pd
@@ -561,7 +562,7 @@ if __name__ == "__main__":
 
 def gen_t24(rng: random.Random):
     task = "t24_api_ingestion"
-    fx = TASKS / task / "fixtures"
+    fx = TASKS / task / "environment" / "fixtures"
     fx.mkdir(parents=True, exist_ok=True)
     n = 1270
     (fx / "mock_stats_api.py").write_text('''"""Mock local d'une API de series statistiques (style SDMX-JSON simplifie).

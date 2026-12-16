@@ -24,7 +24,7 @@ import gen_insee_fixture as gen
 
 
 def _load_grader():
-    spec = importlib.util.spec_from_file_location("t02_grade", TASK / "grade.py")
+    spec = importlib.util.spec_from_file_location("t02_grade", TASK / "tests" / "grade.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
@@ -39,7 +39,7 @@ class Ctx:
 def _workspace(tmp_path: Path, script: str) -> Path:
     ws = tmp_path / "ws"
     ws.mkdir()
-    shutil.copy2(TASK / "fixtures" / "donnees_insee.csv", ws / "donnees_insee.csv")
+    shutil.copy2(TASK / "environment" / "fixtures" / "donnees_insee.csv", ws / "donnees_insee.csv")
     (ws / "analyse.py").write_text(script, encoding="utf-8")
     subprocess.run(["git", "-C", str(ws), "init", "-q"], check=True)
     subprocess.run(["git", "-C", str(ws), "add", "-A"], check=True)
@@ -125,7 +125,7 @@ def test_outlier_partial_credit_and_key_tolerance(tmp_path):
     ws = _workspace(tmp_path, GOOD)
     g = _load_grader()
     g.grade(Ctx(ws))
-    truth = json.loads((TASK / "ground_truth.json").read_text())
+    truth = json.loads((TASK / "tests" / "ground_truth.json").read_text())
     planted = truth["out_of_range"]["population"]
     # rapport en anglais/camelCase, forme liste, avec la moitie des aberrants trouves
     (ws / "validation_report.json").write_text(json.dumps({
@@ -145,7 +145,7 @@ def test_outlier_partial_credit_and_key_tolerance(tmp_path):
 
 def test_generator_is_deterministic_and_matches_committed_truth():
     rows, truth = gen.generate(1200, 42)
-    committed = json.loads((TASK / "ground_truth.json").read_text(encoding="utf-8"))
+    committed = json.loads((TASK / "tests" / "ground_truth.json").read_text(encoding="utf-8"))
     assert truth["median_revenu_by_departement"] == committed["median_revenu_by_departement"]
     assert truth["out_of_range"] == committed["out_of_range"]
     assert len(rows) == committed["n_rows"]

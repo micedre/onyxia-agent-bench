@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
 from bench.report import render_markdown  # noqa: E402
-from bench.runner import aggregate  # noqa: E402
+from bench.stats import aggregate  # noqa: E402
 
 
 def parse_source(arg: str) -> tuple[Path, set[str] | None]:

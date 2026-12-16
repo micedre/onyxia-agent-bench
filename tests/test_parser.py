@@ -1,7 +1,7 @@
 """Le parseur doit lire le vrai format nd-JSON d'opencode (`part` imbrique)."""
 from pathlib import Path
 
-from bench.opencode_driver import parse_output
+from bench.transcripts import parse_output
 
 SAMPLE = Path(__file__).parent / "resources" / "opencode_run_sample.ndjson"
 

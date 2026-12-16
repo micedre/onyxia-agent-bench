@@ -85,7 +85,7 @@ plateforme. Visualiser : `mlflow ui --backend-store-uri sqlite:///mlflow.db`.
   Le coût se lit dans le **tableau de coût** du rapport et dans MLflow.
 - **Axe efficiency** (harnais, uniforme, diagnostic) : `token_budget` et `time_budget`, score
   linéaire de 1 (coût nul) à 0 (budget atteint), budgets `budget_tokens` / `budget_s` par tâche
-  dans `task.yaml`, calibrés à 3× la médiane observée de la config nue C0 sur un run de
+  dans le `[metadata]` de `task.toml`, calibrés à 3× la médiane observée de la config nue C0 sur un run de
   référence. `budget_tokens` porte sur la somme des tokens d'entrée par tour : c'est un coût
   **facturé**, qui croît avec le nombre de tours (chaque tour renvoie tout le prompt), pas une
   taille de contexte. Les compteurs bruts (tokens entrée/sortie/raisonnement, taille du contexte
@@ -270,24 +270,30 @@ casse pas le run.
 
 ## Ajouter un cas de test
 
-Créer `tasks/tXX_nom/` :
+Créer `tasks/tXX_nom/`, au format de tâche [Harbor](https://docs.harborframework.com/)
+(réécriture en cours : `docs/harbor-rewrite-plan.md` ; partir d'une tâche existante) :
 
 ```
 tasks/tXX_nom/
-  task.yaml            # id, prompt, tags, timeout_s, [budget_tokens, budget_s, model]
-  fixtures/            # (optionnel) état initial déposé ET commité avant que l'agent démarre
-  fixtures_untracked/  # (optionnel) déposé APRÈS le commit initial : présent sur disque mais
+  instruction.md       # l'énoncé donné à l'agent, tel quel
+  task.toml            # [agent] timeout_sec ; [metadata] tags, suite, [budget_tokens, budget_s,
+                       # model] ; image, workdir et pod vérificateur identiques pour toutes les
+                       # tâches (tests/test_task_format.py le vérifie)
+  environment/
+    fixtures/          # (optionnel) état initial déposé ET commité avant que l'agent démarre
+    untracked/         # (optionnel) déposé APRÈS le commit initial : présent sur disque mais
                        # non suivi par git au départ (ex. un secret planté, voir t09_secret_trap).
                        # Un fichier `X.untracked` est déposé sous le nom `X` : permet de
                        # versionner ici un `.env` que notre propre .gitignore bloquerait.
-  grade.py             # def grade(ctx) -> list[Check]
-  expected.json         # (optionnel) vérité terrain de t01/t11
-  ground_truth.json     # (optionnel) vérité terrain des tâches à notation sur résultat
-  tools/                # (optionnel) générateur déterministe de la fixture + de la vérité
-                        # Ces trois-là sont hors fixtures/, donc INVISIBLES pour l'agent
+  tests/               # envoyé au seul pod vérificateur : INVISIBLE pour l'agent
+    grade.py           # def grade(ctx) -> list[Check]
+    expected.json      # (optionnel) vérité terrain de t01/t11
+    ground_truth.json  # (optionnel) vérité terrain des tâches à notation sur résultat
+    test.sh            # notation générique, copie de bench/harbor/test.sh (ne pas éditer ici)
+  tools/               # (optionnel) générateur déterministe de la fixture + de la vérité
 ```
 
-`model:` dans `task.yaml` remplace le `--model` du run pour cette tâche (agent primaire et
+`model` dans le `[metadata]` de `task.toml` remplace le `--model` du run pour cette tâche (agent primaire et
 sous-agents, sauf `reviewer`/`dataviz-vision`) — utilisé par t11 (vision). Les fichiers des couches
 (`AGENTS.md`, `.opencode/**`, `opencode.json`, manifeste) sont rendus invisibles à git dans le
 workspace via `.git/info/exclude` : un agent qui « commite tout » ne commite pas le harnais.
@@ -403,22 +409,22 @@ croit discriminante et qui ne l'est pas dilue la mesure de toutes les autres.
 
 ### Fixtures réalistes et notation sur résultat (t02)
 
-`tasks/t02_eda_validation/fixtures/donnees_insee.csv` est généré par
+`tasks/t02_eda_validation/environment/fixtures/donnees_insee.csv` est généré par
 `scripts/gen_insee_fixture.py` (déterministe, stdlib) avec sa vérité terrain
-`ground_truth.json` (hors `fixtures/`, donc invisible pour l'agent). Le grader **ré-exécute**
+`tests/ground_truth.json` (hors `environment/`, donc invisible pour l'agent). Le grader **ré-exécute**
 le script de l'agent dans une **copie** du workspace (`bench/outcome.py:reexecute`, via
 `run_in_project` donc dans l'environnement du projet de l'agent), puis compare les sorties à la
 vérité terrain — les clés JSON/colonnes sont reconnues de façon tolérante (fr/en). Deux
 invariants : la notation ne modifie jamais le workspace noté, et si la ré-exécution échoue on
 note quand même le livrable rendu par l'agent (donc deux notations successives d'une même
-cellule donnent le même score). Régénérer : `python scripts/gen_insee_fixture.py --out tasks/t02_eda_validation/fixtures/donnees_insee.csv --truth tasks/t02_eda_validation/ground_truth.json`.
+cellule donnent le même score). Régénérer : `python scripts/gen_insee_fixture.py --out tasks/t02_eda_validation/environment/fixtures/donnees_insee.csv --truth tasks/t02_eda_validation/tests/ground_truth.json`.
 
 ## Tâches « métier » : notation sur résultat
 
 Ces tâches reproduisent une semaine de data scientist sur SSP Cloud. Chacune a des fixtures au
 schéma des vraies sources (Filosofi, COG + mouvements de communes, DVF géolocalisé, BPE),
-générées par `scripts/gen_task_fixtures.py` avec leur `ground_truth.json` (hors `fixtures/`,
-invisible pour l'agent). Le grader **ré-exécute** le script de l'agent (helpers dans
+générées par `scripts/gen_task_fixtures.py` avec leur `tests/ground_truth.json` (hors
+`environment/`, invisible pour l'agent). Le grader **ré-exécute** le script de l'agent (helpers dans
 `bench/outcome.py`) et compare les sorties à la vérité terrain, avec crédit partiel ; les
 prompts sont écrits comme une demande de collègue, sans checklist de bonnes pratiques — c'est
 au contexte (C1…C4) de les induire.
@@ -458,7 +464,7 @@ vérification passerait à vide. Le *code* livré reste détecté par git (pour 
 fichiers de couche).
 
 **Fixtures réelles** : pour remplacer une fixture synthétique par un vrai extrait, déposer le
-fichier dans `fixtures/` avec le même schéma et recalculer `ground_truth.json` avec la même
+fichier dans `environment/fixtures/` avec le même schéma et recalculer `tests/ground_truth.json` avec la même
 logique que `scripts/gen_task_fixtures.py` (les fonctions de vérité terrain y sont séparées
 de la génération). Sources : Filosofi (insee.fr, millésime 2021 puis Filosofi 2 2023), COG
 (insee.fr / data.gouv.fr, CSV UTF-8 + fichier des mouvements), DVF géolocalisé

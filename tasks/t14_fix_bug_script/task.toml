@@ -1,0 +1,41 @@
+# Tache Harbor (docs/harbor-rewrite-plan.md). Convertie depuis task.yaml par
+# scripts/migrate_tasks_to_harbor.py ; l'enonce est dans instruction.md.
+schema_version = "1.4"
+
+# Restaures dans le pod verifier a leur chemin d'origine (Harbor, mode `separate`).
+artifacts = [
+  { source = "/tmp/bench-cell", exclude = [".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", ".ipynb_checkpoints", ".cache"] },
+  "/logs/agent/bench-transcript.ndjson",
+  "/logs/agent/bench-agent.json",
+]
+
+[task]
+name = "onyxia-agent-bench/t14_fix_bug_script"
+
+[metadata]
+tags = ["debugging", "pandas", "data-quality"]
+suite = "model"
+# Budgets de l'axe efficiency (diagnostic ; n'entre pas dans `combined`).
+# Valeurs provisoires : ces taches n'ont pas encore de run de reference, elles sont
+# alignees sur les taches comparables deja calibrees (3x la mediane C0). A recalibrer
+# apres le premier run complet, comme les taches t01-t11.
+budget_tokens = 300000
+budget_s = 300
+
+[agent]
+timeout_sec = 900.0
+
+[environment]
+docker_image = "ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07-claude2.1.286"
+workdir = "/tmp/bench-cell"
+env = { BENCH_SANDBOX_ROLE = "agent" }
+
+[verifier]
+timeout_sec = 900.0
+environment_mode = "separate"
+
+# Sans docker_image : Harbor reprend l'image de [environment] et televerse tests/.
+# Il ne reprend QUE l'image : workdir est repete ici.
+[verifier.environment]
+workdir = "/tmp/bench-cell"
+env = { BENCH_SANDBOX_ROLE = "verifier" }

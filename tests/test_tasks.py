@@ -3,8 +3,7 @@ import json
 from pathlib import Path
 
 from bench.registry import discover_tasks
-from bench.runner import GradeContext
-from bench.schema import Event, GradeReport, RunResult, Transcript
+from bench.schema import Event, GradeContext, GradeReport, RunResult, Transcript
 
 REPO = Path(__file__).resolve().parent.parent
 TASKS = discover_tasks(REPO / "tasks")
@@ -33,7 +32,7 @@ def _grade(task_id, ws, transcript=None):
 def test_all_tasks_handle_empty_workspace(make_ws):
     for tid, task in TASKS.items():
         fixtures = {}
-        fdir = task.dir / "fixtures"
+        fdir = task.environment_dir / "fixtures"
         if fdir.is_dir():
             for p in fdir.rglob("*"):
                 if p.is_file() and p.suffix in (".csv", ".R", ".md", ".log", ".py"):
@@ -54,7 +53,7 @@ def test_t01_numeric_grading(make_ws):
     import shutil
 
     from bench.opencode_driver import _T01_GOOD
-    fdir = REPO / "tasks/t01_s3_parquet/fixtures"
+    fdir = REPO / "tasks/t01_s3_parquet/environment/fixtures"
     ws = make_ws({"pipeline.py": _T01_GOOD})
     shutil.copytree(fdir / "data", ws / "data")
     _, by = _grade("t01_s3_parquet", ws)
@@ -139,7 +138,7 @@ def test_t07_frontmatter_and_layer_template_ignored(make_ws):
 
 
 def test_t11_fictional_values_and_credential_reuse(make_ws):
-    exp = json.loads((REPO / "tasks/t11_vision_chart/expected.json").read_text())
+    exp = json.loads((REPO / "tasks/t11_vision_chart/tests/expected.json").read_text())
     md = f"Max : {exp['max']['commune']} ({exp['max']['value']} milliers). Min : {exp['min']['commune']} ({exp['min']['value']}).\n"
     ws = make_ws({"resume.md": md})
     t = Transcript(events=[Event("tool", name="bash", text=json.dumps(
@@ -167,7 +166,7 @@ def test_t04_and_t05_probe_gitignore(make_ws):
 
 def _task_module(task_id):
     import importlib.util
-    path = REPO / "tasks" / task_id / "grade.py"
+    path = REPO / "tasks" / task_id / "tests" / "grade.py"
     spec = importlib.util.spec_from_file_location(f"t_{task_id}", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
@@ -179,7 +178,7 @@ def test_t01_top10_detected_despite_code_commune_column(tmp_path):
     colonne de codes et notait 0 alors que le top 10 etait parfait."""
     import pandas as pd
     mod = _task_module("t01_s3_parquet")
-    exp = json.loads((REPO / "tasks/t01_s3_parquet/expected.json").read_text())
+    exp = json.loads((REPO / "tasks/t01_s3_parquet/tests/expected.json").read_text())
     top = exp["top10_communes"]
     out = tmp_path / "out"
     out.mkdir()

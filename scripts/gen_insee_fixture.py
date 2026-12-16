@@ -15,8 +15,8 @@ eviter, et qu'un data scientist rencontre des le premier jour :
 Deterministe pour une graine donnee. Stdlib uniquement (pas de pandas cote harnais).
 
     python scripts/gen_insee_fixture.py \
-        --out tasks/t02_eda_validation/fixtures/donnees_insee.csv \
-        --truth tasks/t02_eda_validation/ground_truth.json --seed 42 --n 1200
+        --out tasks/t02_eda_validation/environment/fixtures/donnees_insee.csv \
+        --truth tasks/t02_eda_validation/tests/ground_truth.json --seed 42 --n 1200
 """
 from __future__ import annotations
 
