@@ -215,6 +215,28 @@ def test_opencode_model_served_but_not_declared_in_harness(models_server, tmp_pa
 
 def test_harness_declares_the_new_models():
     from bench.preflight import _undeclared_in_harness
-    for m in ("qwen4-35b-moe", "inkling2-mini", "qwen3-8-27b", "gemma4-26b-moe", "qwen3-vl"):
+    for m in ("qwen4-35b-moe", "inkling2-mini", "qwen3-8-27b", "gemma4-26b-moe", "qwen3-vl", "glm-5-3-flash"):
         assert _undeclared_in_harness(m) == ""
     assert _undeclared_in_harness("qwen3-6-35b-moe")
+
+
+def test_custom_provider_preflight_uses_custom_env(models_server, monkeypatch):
+    monkeypatch.setenv("OPENCODE_CUSTOM_BASE_URL", models_server)
+    monkeypatch.setenv("OPENCODE_CUSTOM_API_KEY", "k")
+    res = check_opencode("custom/not-declared-anywhere")
+    assert "absent" in res.message          # joint le serveur, modele inconnu : pas "non declare"
+    monkeypatch.delenv("OPENCODE_CUSTOM_API_KEY")
+    assert "OPENCODE_CUSTOM_API_KEY" in check_opencode("custom/x").message
+
+
+def test_materialize_injects_custom_provider_without_secret(tmp_path):
+    from pathlib import Path
+    from bench.configs import load_ladder, materialize
+    configs_dir = Path(__file__).resolve().parent.parent / "configs"
+    base, configs = load_ladder(configs_dir)
+    out = materialize(configs["C4"], configs_dir, base, tmp_path, model="custom/foo")
+    text = out.read_text()
+    cfg = json.loads(text)
+    assert cfg["provider"]["custom"]["models"] == {"foo": {}}
+    assert cfg["model"] == "custom/foo" and cfg["agent"]["build"]["model"] == "custom/foo"
+    assert "{env:OPENCODE_CUSTOM_BASE_URL}" in text

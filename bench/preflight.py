@@ -145,12 +145,15 @@ def check_opencode(model: str, *, base_url: str | None = None, api_key: str | No
     if not model_id:
         return PreflightResult(False, f"modele `{model}` : forme attendue `provider/model` "
                                "(ex. onyxia/qwen3-8-27b)")
-    if provider != "onyxia":
+    if provider not in ("onyxia", "custom"):
         return PreflightResult(True, f"fournisseur `{provider}` : pre-controle ignore", skipped=True)
-    base_url = base_url or os.environ.get("OPENCODE_ONYXIA_BASE_URL")
-    api_key = api_key or os.environ.get("OPENCODE_ONYXIA_API_KEY")
+    prefix = "OPENCODE_ONYXIA" if provider == "onyxia" else "OPENCODE_CUSTOM"
+    base_url = base_url or os.environ.get(f"{prefix}_BASE_URL")
+    api_key = api_key or os.environ.get(f"{prefix}_API_KEY")
     if not base_url or not api_key:
-        return PreflightResult(False, "OPENCODE_ONYXIA_BASE_URL / OPENCODE_ONYXIA_API_KEY manquants")
+        return PreflightResult(False, f"{prefix}_BASE_URL / {prefix}_API_KEY manquants"
+                               + (" (--base-url, et la cle via --api-key-env)"
+                                  if provider == "custom" else ""))
     req = urllib.request.Request(base_url.rstrip("/") + "/models",
                                  headers={"Authorization": f"Bearer {api_key}"})
     try:
@@ -169,7 +172,7 @@ def check_opencode(model: str, *, base_url: str | None = None, api_key: str | No
                                "non verifiable, pre-controle ignore", skipped=True)
     ids = _model_ids(payload)
     if model_id in ids:
-        undeclared = _undeclared_in_harness(model_id)
+        undeclared = _undeclared_in_harness(model_id) if provider == "onyxia" else ""
         if undeclared:
             return PreflightResult(False, undeclared)
         return PreflightResult(True, f"endpoint OK, modele `{model_id}` disponible")

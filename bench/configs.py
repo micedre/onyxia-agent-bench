@@ -66,6 +66,24 @@ LAYER_FILES_MANIFEST = ".bench_layer_files.json"
 MODEL_OVERRIDE_EXCLUDE_AGENTS = {"reviewer", "dataviz-vision"}
 
 
+# Fournisseur ad hoc : n'importe quel endpoint OpenAI-compatible, sans declaration prealable.
+# `--model custom/<id> --base-url <url>` ; l'URL et la cle viennent de l'environnement (jamais
+# ecrites dans opencode.json) et le modele est declare ici, a la volee.
+CUSTOM_PROVIDER = "custom"
+CUSTOM_BASE_URL_ENV = "OPENCODE_CUSTOM_BASE_URL"
+CUSTOM_API_KEY_ENV = "OPENCODE_CUSTOM_API_KEY"
+
+
+def _inject_custom_provider(cfg: dict, model_id: str) -> None:
+    cfg.setdefault("provider", {})[CUSTOM_PROVIDER] = {
+        "npm": "@ai-sdk/openai-compatible",
+        "name": "Endpoint ad hoc",
+        "options": {"baseURL": "{env:%s}" % CUSTOM_BASE_URL_ENV,
+                    "apiKey": "{env:%s}" % CUSTOM_API_KEY_ENV},
+        "models": {model_id: {}},
+    }
+
+
 def materialize(config: ConfigSpec, configs_dir: Path, base: str, workspace: Path,
                 model: str | None = None) -> Path:
     """Assemble opencode.json (base + patches) et copie les fichiers des couches.
@@ -95,6 +113,9 @@ def materialize(config: ConfigSpec, configs_dir: Path, base: str, workspace: Pat
         patch = ldir / "opencode.patch.json"
         if patch.exists():
             _deep_merge(cfg, json.loads(patch.read_text(encoding="utf-8")))
+
+    if model and model.startswith(CUSTOM_PROVIDER + "/"):
+        _inject_custom_provider(cfg, model.partition("/")[2])
 
     if model:
         if "model" in cfg:

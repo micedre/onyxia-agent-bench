@@ -100,7 +100,28 @@ def cmd_list(args):
         print(f"  - {c.id:3s} layers={c.layers}")
 
 
-def _pod_secret_data(agent: str) -> dict[str, str]:
+def _apply_custom_endpoint(args) -> str | None:
+    """`--base-url URL` : endpoint OpenAI-compatible ad hoc, sans declaration prealable. Exporte
+    OPENCODE_CUSTOM_BASE_URL / _API_KEY (la cle est lue dans la variable nommee par
+    --api-key-env) et renvoie le modele normalise en `custom/<id>` (None si pas de --base-url)."""
+    if not getattr(args, "base_url", None):
+        if (args.model or "").startswith("custom/"):
+            raise SystemExit("un modele custom/* exige --base-url")
+        return None
+    if args.agent != "opencode":
+        raise SystemExit("--base-url ne s'applique qu'a --agent opencode")
+    if not args.model:
+        raise SystemExit("--model est requis avec --base-url (nom du modele sur cet endpoint)")
+    key = os.environ.get(args.api_key_env)
+    if not key:
+        raise SystemExit(f"cle absente : la variable {args.api_key_env} n'est pas definie "
+                         "(--api-key-env pour en nommer une autre)")
+    os.environ["OPENCODE_CUSTOM_BASE_URL"] = args.base_url
+    os.environ["OPENCODE_CUSTOM_API_KEY"] = key
+    return args.model if args.model.startswith("custom/") else f"custom/{args.model}"
+
+
+def _pod_secret_data(agent: str, model: str = "") -> dict[str, str]:
     """Variables d'environnement poussees dans le pod via le Secret du run : le strict
     necessaire pour que l'agent appelle son modele, rien d'autre (cf. README, "Identifiants")."""
     if agent == "claude":
@@ -112,6 +133,11 @@ def _pod_secret_data(agent: str) -> dict[str, str]:
         data = {"CLAUDE_CODE_OAUTH_TOKEN": token}
         if os.environ.get("ANTHROPIC_API_KEY"):
             data["ANTHROPIC_API_KEY"] = os.environ["ANTHROPIC_API_KEY"]
+        return data
+    if model.startswith("custom/"):
+        data = {k: os.environ.get(k) for k in ("OPENCODE_CUSTOM_BASE_URL", "OPENCODE_CUSTOM_API_KEY")}
+        if not all(data.values()):
+            raise SystemExit("--base-url (et la cle, cf. --api-key-env) requis pour un modele custom/*")
         return data
     base_url = os.environ.get("OPENCODE_ONYXIA_BASE_URL")
     api_key = os.environ.get("OPENCODE_ONYXIA_API_KEY")
@@ -127,7 +153,7 @@ def _build_pod_driver(args, tasks, run_id: str):
     if not namespace:
         raise SystemExit("namespace k8s introuvable (auto-detection echouee) : "
                          "passe --pod-namespace explicitement")
-    secret_data = _pod_secret_data(args.agent)
+    secret_data = _pod_secret_data(args.agent, getattr(args, "model", None) or "")
 
     max_age = args.pod_orphan_max_age_s or (2 * max((t.timeout_s for t in tasks), default=900))
     print(f"[pod] menage des jobs/secrets abandonnes (namespace={namespace}, "
@@ -171,7 +197,7 @@ def cmd_run(args):
             raise SystemExit("--dry-run n'a pas de driver mock pour --agent claude")
         if not args.model:
             raise SystemExit("--model est requis avec --agent claude (ex. claude-opus-5-5)")
-    args.model = args.model or "onyxia/qwen4-35b-moe"
+    args.model = _apply_custom_endpoint(args) or args.model or "onyxia/qwen4-35b-moe"
 
     # Pre-controle AVANT de creer le moindre Secret/Job : un modele mal nomme ou une cle refusee
     # donnent 50 cellules identiques (1 tour, 0 token) qu'on ne decouvre qu'a la fin.
@@ -274,13 +300,23 @@ def cmd_compare(args):
 
 def cmd_preflight(args):
     from bench.preflight import run_preflight
-    model = args.model or ("onyxia/qwen4-35b-moe" if args.agent == "opencode" else None)
+    model = (_apply_custom_endpoint(args) or args.model
+             or ("onyxia/qwen4-35b-moe" if args.agent == "opencode" else None))
     if not model:
         raise SystemExit("--model est requis avec --agent claude (ex. claude-opus-5-5)")
     res = run_preflight(args.agent, model)
     print(f"[preflight] {'OK' if res.ok else 'ECHEC'}{' (ignore)' if res.skipped else ''} : "
           f"{res.message}")
     raise SystemExit(0 if res.ok else 1)
+
+
+def _add_endpoint_args(sp):
+    sp.add_argument("--base-url", default=None,
+                    help="endpoint OpenAI-compatible ad hoc (ex. https://host/v1) : --model donne "
+                         "alors le nom du modele sur cet endpoint, sans rien declarer au prealable")
+    sp.add_argument("--api-key-env", default="OPENCODE_ONYXIA_API_KEY",
+                    help="variable d'environnement contenant la cle de l'endpoint --base-url "
+                         "(defaut OPENCODE_ONYXIA_API_KEY)")
 
 
 def main(argv=None):
@@ -301,6 +337,7 @@ def main(argv=None):
     pr.add_argument("--agent", choices=AGENTS, default="opencode",
                     help="agent pilote : opencode (defaut) ou claude (`claude -p`, modele "
                          "frontier de reference ; les couches sont traduites, cf. bench/agents.py)")
+    _add_endpoint_args(pr)
     pr.add_argument("--model", default=None,
                     help="opencode : provider/model (defaut onyxia/qwen4-35b-moe) ; "
                          "claude : identifiant de modele Claude (obligatoire)")
@@ -374,6 +411,7 @@ def main(argv=None):
                                           "identifiants, sans lancer de run")
     pp.add_argument("--agent", choices=AGENTS, default="opencode")
     pp.add_argument("--model", default=None)
+    _add_endpoint_args(pp)
     pp.set_defaults(func=cmd_preflight)
 
     pc = sub.add_parser("compare", help="comparer des runs (agent x modele) cote a cote")
