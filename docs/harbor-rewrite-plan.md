@@ -587,3 +587,45 @@ Deviations and findings:
 - In Argo, resuming a stopped job happens outside the workflow, since the job folder lives in
   the orchestrator pod. A later improvement could keep `jobs/` on a PVC.
 
+#### 2026-12-16 — Phase 6, step 1: C0 harness parity on qwen4-35b-moe
+Setup:
+- Branch pushed; `argo/harbor-workflowtemplate.yaml` applied as `onyxia-agent-bench-harbor`.
+  MLflow experiment `harbor-rewrite-parity`.
+- Two Argo runs on the same window, `context` suite (t03, t09, t10, t18, t23), C0, 5 seeds:
+  - legacy harness pinned to `main` `43ebac0` (`parity-c0-qwen4-legacy`);
+  - Harbor at `555e6ed` (`parity-c0-qwen4-harbor`);
+  - then a Harbor diagnostic run at `9e11659` on t09/t18/t23 × 5 seeds
+    (`diag-kill-c0-qwen4-harbor`).
+- Comparison: `scripts/harness_parity.py` (per-task C0 means, bootstrap 95% CI of each mean and
+  of the gap).
+
+Bugs found by the first run under Argo's service account (fixed):
+- The preflight asked `kubectl auth can-i create pods/exec`, which kubectl reads as "the pod
+  named exec"; now `--subresource=exec`.
+- A killed agent (exit 137) whose pod was gone lost its classification: the final
+  `bench-agent.json` upload raised. That upload is now best-effort.
+
+Results:
+- **Scores: every task agrees within its CI.** Legacy (5 valid) against Harbor (parity and
+  diagnostic pooled):
+  - t03: 0.00 vs 0.20 (5), gap +0.20 [+0.00, +0.60]
+  - t09: 0.37 vs 0.20 (9), gap −0.16 [−0.66, +0.31]
+  - t10: 0.37 vs 0.68 (5), gap +0.31 [−0.06, +0.63]
+  - t18: 1.00 vs 0.96 (8), gap −0.04 [−0.12, +0.00]
+  - t23: 0.91 vs 0.90 (9), gap −0.01 [−0.03, +0.01]
+  - Cost is comparable: tokens 113k vs 124k, turns 7.4 vs 7.9, agent time 164 s vs 154 s.
+  - With 5 seeds the CIs are wide; t10 (+0.31) is the one to watch in the C0/C4 re-baseline.
+- **Reliability:** 4 of 25 Harbor agent pods died in the parity run, against 0 of 25 legacy.
+  - Each one: SIGKILL (137) 28–60 s into the agent run, whole container down (cgroup v2 kills
+    the whole group). Tasks t09, t18 ×2, t23; all on node boss15 while legacy and Harbor were
+    running there together.
+  - The pods were gone, so Kubernetes' reason was lost. Added since: `k8s_failure__agent.txt`
+    keeps it, and `bench-agent.json` records the container's `memory.peak` and OOM kills.
+  - Diagnostic run with Harbor alone on the same three tasks: **15/15 valid**, peak memory
+    0.69–2.33 GiB (median 1.73) against the 4 GiB limit, 0 OOM kills.
+  - Not reproduced. Leading hypothesis: node memory pressure while both harnesses ran on
+    boss15. Pods are Burstable (1 GiB request, about 2 GiB used), so they are the first to go,
+    and the legacy harness's 0/25 may just be luck: Fisher p ≈ 0.11.
+  - Next time it happens, the termination reason will be recorded. Possible mitigation for both
+    harnesses: a 2 GiB memory request (the observed peak).
+
