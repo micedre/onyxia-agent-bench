@@ -206,7 +206,7 @@ Layer placement checks:
 - [x] Phase 2 — sandboxes (k8s, local) (2026-12-16; see Notes)
 - [x] Phase 3 — agents (2026-12-16; see Notes)
 - [x] Phase 4 — verifier pod (2026-12-16; see Notes)
-- [ ] Phase 5 — running, reporting, Argo
+- [x] Phase 5 — running, reporting, Argo (2026-12-16; see Notes — Argo template not yet applied/run)
 - [ ] Phase 6 — C0 parity, re-baseline, README
 - [ ] Phase 7 — delete old plumbing (tag legacy-harness-v0 first)
 
@@ -518,4 +518,72 @@ Findings and adjustments:
   need for `tasks/metric.py` (per-key mean over present keys).
 - Efficiency checks and transcript metrics are no longer computed in the verifier; ingest does
   them (Phase 5), with the task's budgets and the run's metrics.
+
+#### 2026-12-16 — Phase 5 results
+Done:
+- **`bench job`** (`bench/harbor/jobgen.py`, `bench/harbor/cli.py`) generates the Harbor job
+  config(s) of a campaign:
+  - tasks by suite or explicit list; an unknown name is an error (Harbor ignores it if another
+    name matches);
+  - one agent per rung, with `n_samples` = seeds;
+  - retry on `EnvironmentStartTimeoutError` only, once; `override_error_policy` =
+    `BENCH_ERROR_POLICY`; metric `tasks/metric.py`;
+  - `run_id` = job name and `campaign` = campaign name;
+  - agent keys by NAME only, chosen as legacy did; a task with a fixed model (t11) gets its own
+    job `<name>--<model>`, opencode only, as before.
+  - It prints the exact `harbor run` command, because plugins aren't part of a Harbor job config.
+- **`tasks/metric.py`** (`uv-script`): per-axis mean over the valid trials that measure the axis,
+  plus `n_valid`/`n_invalid`. Harbor's `Mean` counts both missing axes and invalid trials as 0.
+  Harbor only applies a local dataset's `metric.py` when it is declared at job level.
+- **`BenchPlugin`** (`bench/harbor/plugins.py`):
+  - **Circuit breaker:** after `max_consecutive_failures` consecutive zero-token invalid trials
+    it writes `bench-breaker.json`, deletes the agent Secret, then sends SIGINT.
+  - **End of job:** deletes the Secret, and ingests if `ingest_dir` is set.
+- **`bench ingest`** (`bench/harbor/ingest.py`): job folder → legacy-shaped records →
+  `stats.aggregate` + `report.render_markdown` → `runs/<job>/summary.json` + `report.md`, which
+  `bench compare` reads unchanged.
+  - Statuses come from Harbor's exceptions (`STATUS_BY_EXCEPTION`, same split as `cell_status`),
+    cross-checked with Harbor's `reward_valid`: a disagreement gives `error` plus a warning.
+  - Our parsers re-read the transcript.
+  - Efficiency is computed here.
+  - seed = start-time rank within (task, rung).
+  - `--mlflow` (`bench/harbor/mlflow_log.py`): parent run (meta, means/deltas/reliability,
+    summary + report, job `.tar.gz`) and one child run per trial.
+- **Sandbox:** `bench/campaign` label on Jobs and the Secret (option `campaign`), for the Argo
+  cleanup of a whole campaign.
+- **`argo/harbor-workflowtemplate.yaml`** (`onyxia-agent-bench-harbor`), next to the legacy
+  template:
+  - validates parameters, checks MLflow;
+  - `uv sync --frozen`, `bench preflight`, `bench job`, then for each job `harbor run` with the
+    plugin and `bench ingest --mlflow`; summary in the `result` output;
+  - cleanup by `bench/campaign`. `argo/README.md` has a new section.
+- Tests:
+  - `test_harbor_ingest.py`: every status path, validity cross-check, seeds, efficiency, compare,
+    and MLflow on SQLite.
+  - `test_harbor_pipeline.py`:
+    - config completeness;
+    - local campaign `bench job` → `harbor run` + plugin → automatic ingest;
+    - breaker trip, then fix → `harbor job resume` with the plugin → 6/6 valid and ingested.
+  - Suite: 522 passed, 1 pre-existing failure (t07).
+
+Validated on the cluster (campaign `harbor-p5-camp`, graded probe, opencode C0/C4 × 2 seeds,
+fake model from the dev pod): `bench job` → `harbor run` + plugin gave 4/4 valid trials, the job
+metric came from `tasks/metric.py`, the plugin deleted the Secret and ingested the job, every pod
+and the Secret carried `bench/campaign`, and nothing was left.
+
+Deviations and findings:
+- **Harbor doesn't call `on_job_end` after an interruption** (`job.run()` raises, plugin
+  finalization is skipped). So the breaker cleans up the Secret itself; ingest happens when the
+  resumed job ends normally.
+- **Plugins are CLI-only** (`--plugin`, also on `harbor job resume`): `bench job` prints the
+  command, and the Argo template passes it.
+- **Job configs are not checked in** (`/job-configs/` is gitignored): they hold absolute paths
+  and a per-campaign unique name. Generate them per campaign; Argo does it in the pod.
+- **Not done yet:**
+  - The Argo template has been neither applied to the namespace nor run: it fetches `repo_ref`
+    from the remote (default `feat/harbor-rewrite`), so the branch has to be pushed first, and
+    applying it changes shared namespace resources. Both need the user's go-ahead.
+  - `repo_ref` must move to `main` at merge (Phase 7).
+- In Argo, resuming a stopped job happens outside the workflow, since the job folder lives in
+  the orchestrator pod. A later improvement could keep `jobs/` on a PVC.
 

@@ -172,6 +172,7 @@ def test_secret_is_created_once_from_named_env_vars(fake_kubectl):
     manifest = __import__("json").loads(stdin)
     assert manifest["kind"] == "Secret" and manifest["stringData"] == environ
     assert manifest["metadata"]["labels"]["bench/run-id"] == "run-1"
+    assert manifest["metadata"]["labels"]["bench/campaign"] == "run-1"     # defaut : run_id
     assert "k-123" not in " ".join(argv)
 
 

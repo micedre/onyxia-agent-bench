@@ -421,6 +421,9 @@ def main(argv=None):
     pc.add_argument("--out", default=None, help="fichier Markdown de sortie (defaut : stdout)")
     pc.set_defaults(func=cmd_compare)
 
+    from bench.harbor.cli import add_parsers as add_harbor_parsers
+    add_harbor_parsers(sub)      # bench job / bench ingest (banc sur Harbor)
+
     args = p.parse_args(argv)
     args.func(args)
 

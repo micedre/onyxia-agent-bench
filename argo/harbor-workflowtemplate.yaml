@@ -1,0 +1,269 @@
+# WorkflowTemplate : une campagne du banc sur Harbor (docs/harbor-rewrite-plan.md, phase 5).
+#
+#   kubectl apply -f argo/rbac.yaml                         # une fois (memes droits que l'ancien)
+#   kubectl apply -f argo/harbor-workflowtemplate.yaml
+#   argo submit --from workflowtemplate/onyxia-agent-bench-harbor -p agent=claude -p model=claude-opus-5-5
+#
+# Le pod orchestrateur installe le banc (uv sync : harbor==0.28.0 epingle), verifie l'agent et le
+# modele (bench preflight), genere la config du job (bench job), lance `harbor run` avec le plugin
+# du banc (coupe-circuit, Secret de l'agent), puis ingere le job (bench ingest --mlflow : rapport,
+# runs enfants, archive du job - ce pod est ephemere). Chaque essai = un pod agent (Secret de
+# l'agent seul) puis un pod verifier (aucun Secret) crees par le sandbox onyxia-k8s.
+#
+# Coexiste avec l'ancien argo/benchmark-workflowtemplate.yaml jusqu'a la phase 7. Comme lui : les
+# parametres arrivent au script par l'environnement (jamais interpoles dans le shell), et le
+# Secret du namespace (`secret_name`, cf. argo/README.md) n'est lu que par CE pod - le sandbox en
+# recopie les seules cles de l'agent dans un Secret de run monte sur les pods agent.
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: onyxia-agent-bench-harbor
+  labels:
+    app: onyxia-agent-bench-workflow
+spec:
+  entrypoint: benchmark
+  onExit: cleanup
+  serviceAccountName: argo-workflows
+  activeDeadlineSeconds: 172800
+  ttlStrategy:
+    secondsAfterCompletion: 604800
+  workflowMetadata:
+    labels:
+      app: onyxia-agent-bench-workflow
+  arguments:
+    parameters:
+      - name: agent
+        value: opencode
+        enum: [opencode, claude]
+      - name: model
+        value: ""
+        description: "opencode : provider/model (vide = onyxia/qwen4-35b-moe). claude : identifiant complet (OBLIGATOIRE), ex. claude-opus-5-5."
+      - name: suite
+        value: context
+        enum: [context, model, candidate, all]
+      - name: tasks
+        value: ""
+        description: "Ids separes par des virgules ; non vide = remplace `suite`. Un id inconnu arrete le run."
+      - name: configs
+        value: "C0,C4"
+      - name: seeds
+        value: "5"
+      - name: workers
+        value: "4"
+        description: "Essais simultanes (jusqu'a 2 pods par essai : agent puis verifier, jamais en meme temps)."
+      - name: max_consecutive_failures
+        value: "10"
+        description: "Coupe-circuit : essais d'affilee perdus sans un token avant l'arret (0 = jamais)."
+      - name: experiment
+        value: "opencode-onyxia-bench"
+      - name: run_name
+        value: ""
+        description: "Nom de la campagne (jobs Harbor, run MLflow, label bench/campaign) ; vide = nom du workflow."
+      - name: mlflow
+        value: "true"
+        enum: ["true", "false"]
+      - name: repo_url
+        value: "https://github.com/micedre/onyxia-agent-bench"
+      - name: repo_ref
+        value: "feat/harbor-rewrite"
+        description: "Branche, tag ou sha (epingler un sha pour des chiffres cites). Passer a main a la fusion (phase 7)."
+      - name: image
+        value: "ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07-claude2.1.286"
+        description: "Image de l'orchestrateur (git, kubectl, uv). Celle des essais est dans chaque task.toml."
+      - name: secret_name
+        value: onyxia-agent-bench
+      - name: cpu
+        value: "1"
+      - name: memory
+        value: "2Gi"
+      - name: scratch_size
+        value: "20Gi"
+        description: "Disque du pod orchestrateur : dossier du job (artefacts de chaque essai)."
+
+  templates:
+    - name: benchmark
+      volumes:
+        - name: scratch
+          emptyDir:
+            sizeLimit: 20Gi
+      # cf. l'ancien modele : Argo valide les quantites avant substitution, podSpecPatch les remplace.
+      podSpecPatch: |
+        {"containers": [{"name": "main",
+                         "resources": {"requests": {"cpu": "{{workflow.parameters.cpu}}",
+                                                    "memory": "{{workflow.parameters.memory}}",
+                                                    "ephemeral-storage": "{{workflow.parameters.scratch_size}}"},
+                                       "limits": {"memory": "{{workflow.parameters.memory}}"}}}],
+         "volumes": [{"name": "scratch",
+                      "emptyDir": {"sizeLimit": "{{workflow.parameters.scratch_size}}"}}]}
+      outputs:
+        parameters:
+          - name: result
+            valueFrom:
+              path: /tmp/result
+              default: "(pas de resultat : voir les logs)"
+      script:
+        image: "{{workflow.parameters.image}}"
+        imagePullPolicy: IfNotPresent
+        command: [bash]
+        workingDir: /work
+        volumeMounts:
+          - name: scratch
+            mountPath: /work
+        resources:
+          requests: {cpu: "1", memory: 2Gi, ephemeral-storage: 20Gi}
+          limits: {memory: 2Gi}
+        envFrom:
+          - secretRef:
+              name: "{{workflow.parameters.secret_name}}"
+              optional: true
+        env:
+          - { name: AGENT, value: "{{workflow.parameters.agent}}" }
+          - { name: MODEL, value: "{{workflow.parameters.model}}" }
+          - { name: SUITE, value: "{{workflow.parameters.suite}}" }
+          - { name: TASKS, value: "{{workflow.parameters.tasks}}" }
+          - { name: CONFIGS, value: "{{workflow.parameters.configs}}" }
+          - { name: SEEDS, value: "{{workflow.parameters.seeds}}" }
+          - { name: WORKERS, value: "{{workflow.parameters.workers}}" }
+          - { name: MAX_FAILURES, value: "{{workflow.parameters.max_consecutive_failures}}" }
+          - { name: EXPERIMENT, value: "{{workflow.parameters.experiment}}" }
+          - { name: RUN_NAME, value: "{{workflow.parameters.run_name}}" }
+          - { name: MLFLOW, value: "{{workflow.parameters.mlflow}}" }
+          - { name: REPO_URL, value: "{{workflow.parameters.repo_url}}" }
+          - { name: REPO_REF, value: "{{workflow.parameters.repo_ref}}" }
+          - { name: SECRET_NAME, value: "{{workflow.parameters.secret_name}}" }
+          - { name: WORKFLOW_NAME, value: "{{workflow.name}}" }
+          - { name: NAMESPACE, value: "{{workflow.namespace}}" }
+          - { name: HARBOR_TELEMETRY, value: "off" }
+        source: |
+          set -euo pipefail
+          die() { echo "ERREUR : $*" >&2; exit 1; }
+          echo "echec avant la fin du run : voir les logs du workflow" > /tmp/result
+
+          # ---------------------------------------------------------------- 1. parametres
+          case "$AGENT" in opencode|claude) ;; *) die "agent '$AGENT' invalide (opencode|claude)" ;; esac
+          case "$SUITE" in context|model|candidate|all) ;; *) die "suite '$SUITE' invalide" ;; esac
+          case "$MLFLOW" in true|false) ;; *) die "mlflow '$MLFLOW' invalide (true|false)" ;; esac
+          [[ "$SEEDS" =~ ^[1-9][0-9]*$ ]]   || die "seeds '$SEEDS' : entier >= 1 attendu"
+          [[ "$WORKERS" =~ ^[1-9][0-9]*$ ]] || die "workers '$WORKERS' : entier >= 1 attendu"
+          [[ "$MAX_FAILURES" =~ ^[0-9]+$ ]] || die "max_consecutive_failures '$MAX_FAILURES' : entier >= 0"
+          [[ "$CONFIGS" =~ ^C[0-4](,C[0-4])*$ ]] || die "configs '$CONFIGS' : liste de C0..C4"
+          [[ -z "$TASKS" || "$TASKS" =~ ^[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$ ]] || die "tasks '$TASKS' : ids separes par des virgules"
+          [[ "$REPO_URL" =~ ^https://[A-Za-z0-9._/-]+$ ]] || die "repo_url doit etre une URL https simple"
+          [[ "$REPO_REF" =~ ^[A-Za-z0-9._/-]+$ ]] || die "repo_ref '$REPO_REF' invalide"
+          RUN_NAME="${RUN_NAME:-$WORKFLOW_NAME}"
+          [[ "$RUN_NAME" =~ ^[A-Za-z0-9._-]+$ ]] || die "run_name '$RUN_NAME' : lettres, chiffres, . _ - seulement"
+          if [ "$AGENT" = claude ] && [ -z "$MODEL" ]; then die "model est obligatoire avec agent=claude"; fi
+          if [ "$AGENT" = opencode ] && [[ "$MODEL" =~ ^(opus|sonnet|haiku|fable|claude-[A-Za-z0-9._-]+)(\[1m\])?$ ]]; then
+            die "model '$MODEL' est un modele Claude mais agent=opencode : relancer avec agent=claude"
+          fi
+          if [ "$AGENT" = claude ] && [[ "$MODEL" == */* ]]; then
+            die "model '$MODEL' a la forme provider/model d'opencode mais agent=claude"
+          fi
+
+          # ---------------------------------------------------------------- 2. MLflow (avant tout calcul)
+          if [ "$MLFLOW" = true ]; then
+            [ -n "${MLFLOW_TRACKING_URI:-}" ] || die "MLFLOW_TRACKING_URI absent du Secret '$SECRET_NAME' (mlflow=false pour un test)"
+          fi
+
+          # ---------------------------------------------------------------- 3. banc
+          mkdir -p /work/repo && cd /work/repo
+          git init -q
+          git remote add origin "$REPO_URL"
+          git fetch -q --depth 1 origin "$REPO_REF" || die "git fetch '$REPO_REF' depuis $REPO_URL impossible"
+          git checkout -q FETCH_HEAD
+          echo "banc : $(git rev-parse --short HEAD) ($REPO_REF)"
+          uv sync -q --frozen || die "uv sync impossible"
+          export PYTHONPATH="$PWD"
+          bench() { uv run --frozen python -m bench "$@"; }
+          if [ "$MLFLOW" = true ]; then
+            timeout 90 uv run --frozen python - <<'PY' || die "MLflow injoignable ou refuse l'acces"
+          import os, mlflow
+          mlflow.set_tracking_uri(os.environ["MLFLOW_TRACKING_URI"])
+          mlflow.set_experiment(os.environ["EXPERIMENT"])
+          print("MLflow OK, experience :", os.environ["EXPERIMENT"])
+          PY
+          fi
+
+          # ---------------------------------------------------------------- 4. agent et modele
+          pre=(preflight --agent "$AGENT")
+          if [ -n "$MODEL" ]; then pre+=(--model "$MODEL"); fi
+          bench "${pre[@]}" || die "pre-controle de l'agent refuse (modele ? cle ?) : rien n'a ete lance"
+
+          # ---------------------------------------------------------------- 5. job(s) Harbor
+          args=(job --agent "$AGENT" --suite "$SUITE" --configs "$CONFIGS" --seeds "$SEEDS"
+                --workers "$WORKERS" --name "$RUN_NAME" --namespace "$NAMESPACE"
+                --jobs-dir /work/jobs --out /work/job-configs --ingest-dir "")
+          if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
+          if [ -n "$TASKS" ]; then args+=(--tasks "$TASKS"); fi
+          bench "${args[@]}"
+
+          rc=0
+          summaries=()
+          for cfg in /work/job-configs/*.yaml; do
+            job=$(basename "$cfg" .yaml)
+            echo "================ job $job"
+            set +e
+            uv run --frozen harbor run -c "$cfg" -y --plugin bench.harbor.plugins:BenchPlugin \
+              --plugin-kwarg "max_consecutive_failures=$MAX_FAILURES" 2>&1 | tee "/work/$job.log"
+            run_rc=${PIPESTATUS[0]}
+            set -e
+            if [ -f "/work/jobs/$job/bench-breaker.json" ]; then
+              echo "COUPE-CIRCUIT :"; cat "/work/jobs/$job/bench-breaker.json"; rc=1
+            elif [ "$run_rc" -ne 0 ]; then
+              echo "harbor run a echoue (code $run_rc)"; rc=1
+            fi
+            if [ -d "/work/jobs/$job" ]; then
+              ing=(ingest "/work/jobs/$job" --out "/work/runs/$job" --experiment "$EXPERIMENT")
+              if [ "$MLFLOW" = true ]; then ing+=(--mlflow); fi
+              bench "${ing[@]}" || rc=1
+              [ -f "/work/runs/$job/summary.json" ] && summaries+=("/work/runs/$job/summary.json")
+            fi
+          done
+
+          # ---------------------------------------------------------------- 6. bilan
+          for s in "${summaries[@]}"; do echo; echo "================ $s"; cat "$(dirname "$s")/report.md" || true; done
+          uv run --frozen python - "${summaries[@]}" <<'PY' || rc=1
+          import json, os, sys
+          parts, ok = [], True
+          for path in sys.argv[1:]:
+              s = json.load(open(path))
+              d = s.get("delta_combined_paired")
+              txt = f"{s['meta']['harbor_job']} : {s['n_valid']}/{s['n_cells']} essais valides"
+              if d:
+                  txt += f", C4-C0 apparie {d['mean']:+.2f} IC95 [{d['ci95'][0]:+.2f}, {d['ci95'][1]:+.2f}] (n={d['n']})"
+              parts.append(txt)
+              ok = ok and s["n_valid"] > 0
+          if not parts:
+              parts, ok = ["aucun job ingere : voir les logs"], False
+          txt = " ; ".join(parts)
+          if os.environ["MLFLOW"] == "true":
+              txt += f" ; MLflow : experience '{os.environ['EXPERIMENT']}'"
+          open("/tmp/result", "w").write(txt)
+          print("RESULTAT :", txt)
+          raise SystemExit(0 if ok else 1)
+          PY
+          exit "$rc"
+
+    # Nettoyage, meme si le workflow est arrete : Jobs (agent, verifier) et Secret de l'agent de
+    # TOUTE la campagne (label bench/campaign), jamais ceux d'une autre campagne.
+    - name: cleanup
+      container:
+        image: "{{workflow.parameters.image}}"
+        imagePullPolicy: IfNotPresent
+        command: [bash, -c]
+        args:
+          - |
+            name="${RUN_NAME:-$WORKFLOW_NAME}"
+            label=$(printf '%s' "$name" | sed 's/[^A-Za-z0-9_.-]/-/g; s/^[-_.]*//; s/[-_.]*$//' | cut -c1-63)
+            echo "statut du workflow : $WORKFLOW_STATUS ; nettoyage de la campagne '$label'"
+            if [ -n "$label" ]; then
+              kubectl delete jobs,secrets -n "$NAMESPACE" -l "app=onyxia-agent-bench,bench/campaign=$label" \
+                --ignore-not-found --wait=false || echo "(nettoyage impossible : voir argo/rbac.yaml)"
+            fi
+        env:
+          - { name: RUN_NAME, value: "{{workflow.parameters.run_name}}" }
+          - { name: WORKFLOW_NAME, value: "{{workflow.name}}" }
+          - { name: WORKFLOW_STATUS, value: "{{workflow.status}}" }
+          - { name: NAMESPACE, value: "{{workflow.namespace}}" }
+        resources:
+          requests: { cpu: 50m, memory: 128Mi }

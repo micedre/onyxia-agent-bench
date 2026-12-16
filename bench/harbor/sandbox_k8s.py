@@ -66,6 +66,9 @@ from bench.workspace import build_initial_workspace
 
 LABEL_ROLE = "bench/role"
 LABEL_SESSION = "bench/session"
+# Campagne : tous les jobs Harbor d'un meme `bench job` (t11 part dans un job a part, avec son
+# propre run_id). Sert au menage de fin de workflow Argo (argo/harbor-workflowtemplate.yaml).
+LABEL_CAMPAIGN = "bench/campaign"
 
 # Dossiers que Harbor (ou nos scripts) ecrit hors du workspace : emptyDir monte a cet endroit.
 EMPTYDIR_MOUNTS = (LOGS_DIR, "/tests", "/solution", LIB_DIR)
@@ -93,6 +96,8 @@ class OnyxiaK8sOptions(EnvironmentOptions):
                     "le Secret, cree au premier demarrage. Limitees a "
                     "common.ALLOWED_SECRET_KEYS.")
     run_id: str = Field(default="harbor", description="Valeur du label bench/run-id.")
+    campaign: str | None = Field(default=None,
+                                 description="Valeur du label bench/campaign (defaut : run_id).")
     # Tirage a froid de l'image sur un noeud neuf : ~2 min 25 s (phase 0), > 3 min constate en
     # phase 4. Reste sous le delai de demarrage de Harbor (600 s), qui masquerait sinon notre
     # diagnostic (k8s_failure__<role>.txt).
@@ -112,6 +117,10 @@ def detect_namespace(explicit: str | None) -> str | None:
         return _SA_NAMESPACE_FILE.read_text().strip() or None
     except OSError:
         return None
+
+
+def campaign_label(opts: OnyxiaK8sOptions) -> str:
+    return k8s.sanitize_label(opts.campaign or opts.run_id)
 
 
 def run_selector(run_id: str) -> str:
@@ -148,8 +157,10 @@ def ensure_secret(namespace: str, opts: OnyxiaK8sOptions,
         if (namespace, name) in _SECRETS_READY:
             return name
         data = secret_data_from_env(opts.secret_keys, os.environ if environ is None else environ)
-        k8s.kubectl_apply(k8s.build_secret_manifest(
-            name=name, namespace=namespace, run_id=opts.run_id, string_data=data))
+        manifest = k8s.build_secret_manifest(name=name, namespace=namespace, run_id=opts.run_id,
+                                             string_data=data)
+        manifest["metadata"]["labels"][LABEL_CAMPAIGN] = campaign_label(opts)
+        k8s.kubectl_apply(manifest)
         _SECRETS_READY.add((namespace, name))
     return name
 
@@ -267,6 +278,7 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
             k8s.LABEL_RUN_ID: k8s.sanitize_label(opts.run_id),
             LABEL_ROLE: self.role,
             LABEL_SESSION: k8s.sanitize_label(self.session_id),
+            LABEL_CAMPAIGN: campaign_label(opts),
             "bench/task": k8s.sanitize_label(self.environment_name),
         }
         container: dict[str, Any] = {

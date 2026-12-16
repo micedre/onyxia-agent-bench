@@ -10,6 +10,36 @@ seeds…** à la soumission ; les résultats sont journalisés dans **MLflow**. 
 | `benchmark-workflowtemplate.yaml` | le workflow (paramètres, vérifications, run, bilan, nettoyage) |
 | `benchmark-run.yaml` | un `Workflow` prêt à éditer qui référence le template |
 | `rbac.yaml` | Role + RoleBinding : droits de l'orchestrateur, ajoutés au ServiceAccount `argo-workflows` |
+| `harbor-workflowtemplate.yaml` | le même banc sur Harbor (branche `feat/harbor-rewrite`, cf. section suivante) |
+
+## Variante Harbor (`onyxia-agent-bench-harbor`, en cours de réécriture)
+
+Même Secret de namespace, mêmes droits (`rbac.yaml`), mêmes paramètres de campagne (agent,
+modèle, suite ou tâches, configs, seeds, workers). Le pod orchestrateur :
+
+1. installe le banc (`uv sync --frozen`, `harbor==0.28.0` épinglé) depuis `repo_url`/`repo_ref`
+   (le dépôt doit contenir la branche demandée : la pousser avant de lancer) ;
+2. vérifie l'agent et le modèle (`bench preflight`), puis génère la config du job
+   (`bench job` → `/work/job-configs/<campagne>.yaml`, plus un job par modèle imposé, ex. t11) ;
+3. lance `harbor run` avec le plugin du banc : coupe-circuit après
+   `max_consecutive_failures` essais perdus sans un token (raison dans `bench-breaker.json`),
+   suppression du Secret de l'agent en fin de job ;
+4. ingère chaque job (`bench ingest --mlflow`) : `summary.json` et `report.md` au format
+   habituel (`bench compare` les lit), un run parent et un run enfant par essai dans MLflow,
+   et l'archive du dossier du job (le pod est éphémère).
+
+Chaque essai = un pod **agent** (seul à recevoir les clés de l'agent) puis un pod **verifier**
+(aucun Secret) qui note le workspace collecté. Le nettoyage de fin de workflow supprime les Jobs
+et le Secret de la campagne entière (label `bench/campaign`), jamais ceux d'une autre campagne.
+
+```bash
+kubectl apply -f argo/harbor-workflowtemplate.yaml
+argo submit --from workflowtemplate/onyxia-agent-bench-harbor -p agent=opencode -p seeds=5
+```
+
+Reprendre un job interrompu (coupe-circuit, arrêt) se fait hors Argo, depuis un service ayant
+le dossier du job : `harbor job resume -p jobs/<job> -f CancelledError -f ApiUsageLimitError
+-f EnvironmentStartTimeoutError --plugin bench.harbor.plugins:BenchPlugin`.
 
 ## Prérequis
 

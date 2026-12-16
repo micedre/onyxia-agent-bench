@@ -1,0 +1,131 @@
+"""Chaine complete d'une campagne en local : config de job generee (bench job) -> `harbor run`
+avec le plugin du banc -> ingestion automatique (runs/<job>/summary.json), et coupe-circuit.
+Agent du banc avec un binaire opencode factice (rapide, sans modele) ; tache sonde notee."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from bench.harbor.jobgen import build_jobs, command, secret_keys, select_tasks
+from bench.harbor.plugins import BREAKER_FILE
+from bench.registry import discover_tasks
+
+REPO = Path(__file__).resolve().parent.parent
+GRADED = REPO / "tests" / "resources" / "harbor_graded"
+SAMPLE = REPO / "tests" / "resources" / "opencode_run_sample.ndjson"
+FAKE = """#!/bin/sh
+if [ "$1" = "--version" ]; then echo "opencode v0.0-fake"; exit 0; fi
+case "$(cat "$(dirname "$0")/mode")" in
+  ok) echo ok > result.txt && git add result.txt && git commit -qm resultat
+      cat "$(dirname "$0")/sample.ndjson"; exit 0 ;;
+  *)  echo "Error: rien" >&2; exit 1 ;;
+esac
+"""
+
+
+@pytest.fixture
+def fake_env(tmp_path):
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    (bin_dir / "opencode").write_text(FAKE)
+    (bin_dir / "opencode").chmod(0o755)
+    (bin_dir / "sample.ndjson").write_text(SAMPLE.read_text())
+    env = {**os.environ, "HARBOR_TELEMETRY": "off", "PYTHONPATH": str(REPO),
+           "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+           "OPENCODE_ONYXIA_BASE_URL": "http://127.0.0.1:9/v1", "OPENCODE_ONYXIA_API_KEY": "x"}
+    return bin_dir, env
+
+
+def _run_job(tmp_path, env, *, seeds: int, extra: list[str] = ()) -> tuple[Path, Path]:
+    tasks = list(discover_tasks(GRADED).values())
+    (cfg,) = build_jobs(name="essai", agent="opencode", model="onyxia/qwen4-35b-moe",
+                        configs=["C0", "C4"], tasks=tasks, tasks_dir=GRADED, seeds=seeds,
+                        workers=1, sandbox="local", jobs_dir=tmp_path / "jobs",
+                        sandbox_kwargs={"root_dir": str(tmp_path / "roots")},
+                        metric=REPO / "tasks" / "metric.py")
+    path = tmp_path / "essai.yaml"
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    runs = tmp_path / "runs"
+    cmd = command(path, ingest_dir=runs).split(" ", 2)[2]       # sans le prefixe d'env
+    argv = [str(Path(sys.executable).parent / "harbor"), *cmd.split()[1:], "-y", *extra]
+    r = subprocess.run(argv, cwd=REPO, env=env, capture_output=True, text=True, timeout=600,
+                       check=False)
+    assert "Traceback" not in r.stderr[-3000:], r.stderr[-3000:]
+    return tmp_path / "jobs" / "essai", runs / "essai"
+
+
+def test_job_config_is_complete():
+    tasks = discover_tasks(REPO / "tasks")
+    chosen = select_tasks(tasks, None, "context")
+    jobs = build_jobs(name="camp", agent="opencode", model="onyxia/qwen4-35b-moe",
+                      configs=["C0", "C4"], tasks=list(tasks.values()), tasks_dir=REPO / "tasks",
+                      seeds=5, workers=4)
+    assert chosen and all(t.suite == "context" for t in chosen)
+    main = jobs[0]
+    assert main["environment"]["kwargs"]["run_id"] == "camp"
+    assert main["override_error_policy"]["BenchAgentNoOutputError"]["should_grade"] is False
+    assert main["retry"] == {"max_retries": 1, "include_exceptions": ["EnvironmentStartTimeoutError"]}
+    assert [a["kwargs"]["bench_config"] for a in main["agents"]] == ["C0", "C4"]
+    # une tache qui impose son modele (t11) part dans son propre job, run_id distinct
+    special = [t for t in tasks.values() if t.model]
+    assert len(jobs) == 1 + len({t.model for t in special})
+    for job in jobs[1:]:
+        assert job["job_name"].startswith("camp--") and job["agents"][0]["model_name"] != \
+            "onyxia/qwen4-35b-moe"
+        assert job["environment"]["kwargs"]["run_id"] == job["job_name"]
+        assert job["environment"]["kwargs"]["campaign"] == "camp"
+    all_ids = sorted(i for j in jobs for i in j["datasets"][0]["task_names"])
+    assert all_ids == sorted(tasks)
+    with pytest.raises(ValueError, match="inconnues"):
+        select_tasks(tasks, "t01_s3_parquet,t14_fix_pipeline", "context")
+    assert secret_keys("claude", "claude-opus-5-5", {}) == ["CLAUDE_CODE_OAUTH_TOKEN"]
+    assert secret_keys("opencode", "custom/m", {})[0] == "OPENCODE_CUSTOM_BASE_URL"
+    assert "--plugin bench.harbor.plugins:BenchPlugin" in command(Path("j.yaml"))
+
+
+def test_campaign_end_to_end(tmp_path, fake_env):
+    bin_dir, env = fake_env
+    (bin_dir / "mode").write_text("ok")
+    job_dir, run_dir = _run_job(tmp_path, env, seeds=2)
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["n_cells"] == 4 and summary["n_valid"] == 4
+    assert summary["meta"]["configs"] == ["C0", "C4"] and summary["meta"]["seeds"] == 2
+    assert summary["mean_by_config"]["C4"]["functional"] == 1.0
+    assert {r["seed"] for r in summary["records"]} == {0, 1}
+    assert (run_dir / "report.md").exists() and not (job_dir / BREAKER_FILE).exists()
+    stats = json.loads((job_dir / "result.json").read_text())["stats"]["evals"]
+    metric = next(iter(stats.values()))["metrics"][0]
+    assert metric["n_valid"] == 2 and metric["combined"] == 1.0      # tasks/metric.py
+
+
+def test_breaker_stops_the_job(tmp_path, fake_env):
+    bin_dir, env = fake_env
+    (bin_dir / "mode").write_text("fail")
+    job_dir, run_dir = _run_job(tmp_path, env, seeds=3,
+                                extra=["--plugin-kwarg", "max_consecutive_failures=2"])
+    breaker = json.loads((job_dir / BREAKER_FILE).read_text())
+    assert breaker["exception_type"] == "BenchAgentNoOutputError"
+    trials = [p for p in job_dir.iterdir() if (p / "result.json").exists()]
+    assert len(trials) < 6                                   # pas tous les essais
+    # interrompu : Harbor n'appelle pas on_job_end, l'ingestion se fera a la reprise
+    assert not (run_dir / "summary.json").exists()
+
+    # cause reglee -> reprise : les essais interrompus ou perdus sont relances, puis ingeres
+    (bin_dir / "mode").write_text("ok")
+    harbor = str(Path(sys.executable).parent / "harbor")
+    r = subprocess.run([harbor, "job", "resume", "-p", str(job_dir), "-f", "CancelledError",
+                        "-f", "BenchAgentNoOutputError", "--plugin",
+                        "bench.harbor.plugins:BenchPlugin", "--plugin-kwarg",
+                        f"ingest_dir={run_dir.parent}"], cwd=REPO, env=env,
+                       capture_output=True, text=True, timeout=600, check=False)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["n_cells"] == 6 and summary["n_valid"] == 6
+    assert {(r["config"], r["seed"]) for r in summary["records"]} == {
+        (c, s) for c in ("C0", "C4") for s in range(3)}
