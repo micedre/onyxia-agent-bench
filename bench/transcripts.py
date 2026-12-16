@@ -36,7 +36,11 @@ AGENTS = ("opencode", "claude")
 # ni nom d'outil. Constate sur 165/165 cellules d'un run reel. On garde un repli tolerant
 # pour d'autres formats (objet unique, cles a plat), mais le chemin `part` est le chemin normal.
 # --------------------------------------------------------------------------------------
-_PERMISSION_REJECTED = "rejected permission"
+# Formulations du refus de permission selon la version d'opencode : « The user rejected
+# permission to use this specific tool call » (versions de l'image a l'origine du banc), puis
+# « This non-interactive run cannot ask the user for permission, so the request was rejected »
+# (constate avec opencode 2.5.1, `opencode run` non interactif).
+_PERMISSION_REJECTED = ("rejected permission", "cannot ask the user for permission")
 _OUTPUT_KEEP = 4000  # caracteres de sortie d'outil conserves par evenement
 
 
@@ -83,7 +87,7 @@ def _ingest_part(t: Transcript, outer: dict, part: dict):
         t.events.append(ev)
         if status == "error" or error:
             t.tool_errors += 1
-        if _PERMISSION_REJECTED in output or _PERMISSION_REJECTED in error:
+        if any(m in output or m in error for m in _PERMISSION_REJECTED):
             t.permission_rejections += 1
         if name == "task":
             t.subagent_calls += 1

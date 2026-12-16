@@ -1,0 +1,324 @@
+"""Agents Harbor du banc (bench/harbor/agents.py) : classification des fins de run, commandes,
+config du barreau dans le dossier global, et vrais runs sur le sandbox local (binaire factice,
+puis vrai opencode contre un faux modele : les permissions de C4 sont-elles appliquees ?)."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from harbor.agents.installed.base import (
+    AgentAuthenticationError,
+    ApiUsageLimitError,
+    ModelNotFoundError,
+    NonZeroAgentExitCodeError,
+)
+from harbor.models.agent.context import AgentContext
+from harbor.models.task.config import EnvironmentConfig
+from harbor.models.trial.error_policy import ErrorPolicyOverride, policy_for
+from harbor.models.trial.paths import TrialPaths
+
+from bench.harbor.agents import (
+    AGENT_META,
+    BENCH_ERROR_POLICY,
+    STDERR,
+    TRANSCRIPT,
+    BenchAgentKilledError,
+    BenchAgentMissingError,
+    BenchAgentNoOutputError,
+    BenchClaudeCode,
+    BenchOpenCode,
+    failure_for,
+)
+from bench.harbor.sandbox_local import LocalProcessEnvironment
+from bench.layers import load_ladder, render_opencode
+from bench.schema import Event, Transcript
+from bench.transcripts import parse_claude_stream, parse_output, parse_transcript
+
+REPO = Path(__file__).resolve().parent.parent
+RES = REPO / "tests" / "resources"
+PROBE = RES / "harbor_probe"
+SAMPLE = (RES / "opencode_run_sample.ndjson").read_text(encoding="utf-8")
+MODEL = "onyxia/qwen4-35b-moe"
+
+
+def _t(tokens: int = 0, tools: int = 0, turns: int = 0) -> Transcript:
+    return Transcript(tokens_in=tokens, assistant_turns=turns,
+                      events=[Event(type="tool", name="bash") for _ in range(tools)])
+
+
+# ---------------------------------------------------------------- classification
+@pytest.mark.parametrize("rc, t, expected", [
+    (0, _t(tokens=100, turns=2), None),                              # ok
+    (1, _t(tokens=100, turns=2), NonZeroAgentExitCodeError),         # agent_error : note, valide
+    (0, _t(tools=1), None),                                          # usage non rapporte : ok
+    (137, _t(tokens=100, turns=2), BenchAgentKilledError),           # oom
+    (0, _t(), BenchAgentNoOutputError),                              # zero silencieux d'avant
+    (1, _t(turns=1), BenchAgentNoOutputError),                       # message synthetique a 0 token
+])
+def test_failure_for(rc, t, expected):
+    got = failure_for(rc, t)
+    assert (got is None) if expected is None else type(got) is expected
+
+
+def test_failure_for_names_only_runs_without_work():
+    cause = ApiUsageLimitError("limite")
+    assert failure_for(1, _t(), cause) is cause
+    assert type(failure_for(1, _t(tokens=10, turns=1), cause)) is NonZeroAgentExitCodeError
+    other = NonZeroAgentExitCodeError("autre")
+    assert type(failure_for(1, _t(), other)) is BenchAgentNoOutputError
+
+
+@pytest.mark.parametrize("resource, expected", [
+    ("claude_stream_session_limit.ndjson", ApiUsageLimitError),
+    ("claude_stream_auth_error.ndjson", AgentAuthenticationError),
+])
+def test_claude_failures_are_named(tmp_path, resource, expected):
+    """Les vraies sorties de Claude Code (limite de session, jeton refuse) : un tour synthetique a
+    0 token, donc « aucun travail », nomme par la classification Harbor + nos motifs."""
+    out = (RES / resource).read_text(encoding="utf-8")
+    t = parse_claude_stream(out)
+    agent = BenchClaudeCode(logs_dir=tmp_path, model_name="claude-opus-5-5", bench_config="C0")
+    from types import SimpleNamespace
+    cause = agent._classify_exec_error(agent.CLASSIFY_COMMAND,
+                                       SimpleNamespace(return_code=1, stdout=out, stderr=""))
+    assert type(failure_for(1, t, cause)) is expected
+
+
+def test_opencode_unknown_model_is_named(tmp_path):
+    agent = BenchOpenCode(logs_dir=tmp_path, model_name=MODEL, bench_config="C0")
+    from types import SimpleNamespace
+    err = '{"type":"error","error":{"name":"ProviderModelNotFoundError","data":{}}}'
+    cause = agent._classify_exec_error(agent.CLASSIFY_COMMAND,
+                                       SimpleNamespace(return_code=1, stdout=err, stderr=""))
+    assert type(failure_for(1, parse_output(err), cause)) is ModelNotFoundError
+
+
+def test_error_policies():
+    """Ce que le banc attend de Harbor pour chaque fin de run (cf. VALID_STATUSES)."""
+    excluded = (False, False, False)        # (nouvel essai, notation, recompense valide)
+    for name, override in BENCH_ERROR_POLICY.items():
+        p = policy_for(name, ErrorPolicyOverride(**override))
+        assert (p.should_retry, p.should_grade, p.has_valid_reward) == excluded, name
+    # politiques natives sur lesquelles on compte (verifie a chaque montee de version)
+    for name in ("NonZeroAgentExitCodeError", "AgentTimeoutError"):     # agent_error, timeout
+        p = policy_for(name)
+        assert (p.should_retry, p.should_grade, p.has_valid_reward) == (False, True, True)
+    for name in ("AgentAuthenticationError", "ModelNotFoundError"):
+        p = policy_for(name)
+        assert (p.should_retry, p.should_grade, p.has_valid_reward) == excluded
+
+
+# ---------------------------------------------------------------- commandes et identite
+def test_commands_keep_the_layer_permissions(tmp_path):
+    oc = BenchOpenCode(logs_dir=tmp_path, model_name=MODEL, bench_config="C4")
+    argv = oc._argv("Consigne")
+    assert argv == ["opencode", "run", "--agent", "build", "-m", MODEL, "--format", "json",
+                    "Consigne"]
+    cl = BenchClaudeCode(logs_dir=tmp_path, model_name="claude-opus-5-5", bench_config="C4")
+    argv = cl._argv("Consigne")
+    assert argv[:3] == ["claude", "-p", "Consigne"]
+    for flag in ("--setting-sources", "--strict-mcp-config", "--no-session-persistence"):
+        assert flag in argv
+    assert argv[argv.index("--setting-sources") + 1] == "user"
+    for a in (oc, cl):
+        joined = " ".join(a._argv("x")) + json.dumps(a._env())
+        assert "skip-permissions" not in joined and "bypass" not in joined.lower()
+        assert "--permission-mode" not in joined
+        assert not any(k.endswith(("_KEY", "_TOKEN")) for k in a._env())
+
+
+def test_identity_and_options(tmp_path):
+    a = BenchOpenCode(logs_dir=tmp_path, model_name=MODEL, bench_config="C3")
+    assert a.to_agent_info().name == "bench-opencode-C3"
+    assert a._skip_install is True and a.MODEL_CONNECTION is None
+    with pytest.raises(ValueError, match="bench_config inconnu"):
+        BenchOpenCode(logs_dir=tmp_path, model_name=MODEL, bench_config="C9")
+    with pytest.raises(ValueError, match="bench_config"):
+        BenchOpenCode(logs_dir=tmp_path, model_name=MODEL)
+    with pytest.raises(BenchAgentMissingError):
+        asyncio.run(a.install(None))
+
+
+# ---------------------------------------------------------------- runs locaux, binaire factice
+FAKE_OPENCODE = """#!/bin/sh
+d=$(dirname "$0")
+if [ "$1" = "--version" ]; then echo "opencode v0.0-fake"; exit 0; fi
+{ echo "XDG_CONFIG_HOME=$XDG_CONFIG_HOME"; echo "CI=$CI"; echo "PWD=$PWD"; echo "ARGC=$#";
+  echo "LAST=$(eval echo \\"\\${$#}\\")"; echo "KEY=${OPENCODE_ONYXIA_API_KEY:-}";
+  (cd "$XDG_CONFIG_HOME/opencode" && find . -type f | sort); } > "$d/seen.txt"
+[ -f "$d/stdout.ndjson" ] && cat "$d/stdout.ndjson"
+echo "erreur factice" >&2
+exit "$(cat "$d/rc")"
+"""
+
+
+@pytest.fixture
+def fake_opencode(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "fakebin"
+    bin_dir.mkdir()
+    exe = bin_dir / "opencode"
+    exe.write_text(FAKE_OPENCODE)
+    exe.chmod(0o755)
+    # PATH sans le vrai opencode eventuel de l'hote
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    monkeypatch.setenv("OPENCODE_ONYXIA_API_KEY", "cle-de-test")
+
+    def set_behaviour(stdout: str, rc: int):
+        (bin_dir / "stdout.ndjson").write_text(stdout)
+        (bin_dir / "rc").write_text(str(rc))
+    return bin_dir, set_behaviour
+
+
+def _run_agent(tmp_path: Path, agent, *, secret_keys=()) -> tuple[AgentContext, Exception | None]:
+    trial = tmp_path / "trial"
+    trial.mkdir(exist_ok=True)
+    env = LocalProcessEnvironment(
+        environment_dir=PROBE / "probe" / "environment", environment_name="probe",
+        session_id="probe__abc__env", trial_paths=TrialPaths(trial),
+        task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell",
+                                          env={"BENCH_SANDBOX_ROLE": "agent"}),
+        root_dir=str(tmp_path / "roots"), secret_keys=list(secret_keys))
+    context = AgentContext()
+
+    async def go():
+        await env.start(force_build=False)
+        try:
+            await agent.setup(env)
+            try:
+                await agent.run("Ecris result.txt", env, context)
+            except Exception as e:  # noqa: BLE001 - renvoyee au test
+                return e
+            finally:
+                agent.populate_context_post_run(context)
+        finally:
+            await env.stop(delete=True)
+        return None
+
+    return context, asyncio.run(go())
+
+
+def test_local_run_renders_the_rung_globally(tmp_path, fake_opencode):
+    bin_dir, set_behaviour = fake_opencode
+    set_behaviour(SAMPLE, 0)
+    logs = tmp_path / "logs"
+    agent = BenchOpenCode(logs_dir=logs, model_name=MODEL, bench_config="C4")
+    context, failure = _run_agent(tmp_path, agent, secret_keys=["OPENCODE_ONYXIA_API_KEY"])
+    assert failure is None
+    seen = dict(line.split("=", 1) for line in (bin_dir / "seen.txt").read_text().splitlines()
+                if "=" in line and not line.startswith("./"))
+    files = [line[2:] for line in (bin_dir / "seen.txt").read_text().splitlines()
+             if line.startswith("./")]
+    # la config du barreau, dans le dossier global (jamais dans le workspace)
+    base, ladder = load_ladder(REPO / "configs")
+    expected = render_opencode(ladder["C4"], REPO / "configs", base, tmp_path / "x", MODEL)
+    assert sorted(files) == sorted(expected)
+    assert seen["XDG_CONFIG_HOME"].endswith("/tmp/bench-xdg-config")
+    assert seen["PWD"].endswith("/tmp/bench-cell") and seen["CI"] == "1"
+    assert seen["LAST"] == "Ecris result.txt" and seen["KEY"] == "cle-de-test"
+    meta = json.loads((logs / AGENT_META).read_text())
+    assert meta["config"] == "C4" and meta["outcome"] == "ok" and meta["exit_code"] == 0
+    assert meta["layer_files"] == expected and meta["binary_version"] == "opencode v0.0-fake"
+    assert "<instruction>" in meta["argv"] and "Ecris result.txt" not in meta["argv"]
+    assert (logs / TRANSCRIPT).read_text() == SAMPLE
+    assert (logs / STDERR).read_text().strip() == "erreur factice"
+    t = parse_output(SAMPLE)
+    assert context.n_input_tokens and context.n_input_tokens > 0
+    assert t.tokens_total > 0
+
+
+@pytest.mark.parametrize("stdout, rc, expected", [
+    (SAMPLE, 1, NonZeroAgentExitCodeError),
+    ("", 0, BenchAgentNoOutputError),
+    (SAMPLE, 137, BenchAgentKilledError),
+])
+def test_local_run_failures(tmp_path, fake_opencode, stdout, rc, expected):
+    _, set_behaviour = fake_opencode
+    set_behaviour(stdout, rc)
+    logs = tmp_path / "logs"
+    agent = BenchOpenCode(logs_dir=logs, model_name=MODEL, bench_config="C0")
+    _, failure = _run_agent(tmp_path, agent)
+    assert type(failure) is expected
+    meta = json.loads((logs / AGENT_META).read_text())
+    assert meta["exit_code"] == rc and meta["outcome"] == expected.__name__
+
+
+def test_missing_binary_fails_setup(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", f"/usr/bin{os.pathsep}/bin")
+    if shutil.which("opencode"):
+        pytest.skip("opencode installe dans /usr/bin ou /bin")
+    agent = BenchOpenCode(logs_dir=tmp_path / "logs", model_name=MODEL, bench_config="C0")
+    with pytest.raises(BenchAgentMissingError):
+        _run_agent(tmp_path, agent)
+
+
+# ---------------------------------------------------------------- vrais CLI, faux modele
+REAL = [
+    pytest.param("bench.harbor.agents:BenchOpenCode", MODEL, "opencode",
+                 ["OPENCODE_ONYXIA_BASE_URL", "OPENCODE_ONYXIA_API_KEY"], id="opencode",
+                 marks=pytest.mark.skipif(shutil.which("opencode") is None,
+                                          reason="opencode absent de l'hote")),
+    pytest.param("bench.harbor.agents:BenchClaudeCode", "claude-opus-5-5", "claude",
+                 ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"], id="claude",
+                 marks=pytest.mark.skipif(
+                     shutil.which("claude") is None and not (
+                         Path.home() / ".local" / "bin" / "claude").exists(),
+                     reason="claude absent de l'hote")),
+]
+
+
+@pytest.mark.parametrize("import_path, model, kind, keys", REAL)
+def test_real_cli_c0_vs_c4(tmp_path, import_path, model, kind, keys):
+    """`harbor run` reel, C0 et C4 sur la tache sonde, avec le vrai CLI de l'hote. Le faux modele
+    demande une commande dont une partie (`rm`) est « ask » dans les garde-fous de C4 (refus en
+    mode non interactif ; regle `deny` cote Claude) : refusee a C4 - rien ne s'execute, rien
+    n'est commite -, executee a C0. Le contexte de C1+ (AGENTS.md / CLAUDE.md) n'atteint que C4.
+    Meme verification faite sur le cluster avec les versions de l'image (voir le plan)."""
+    sys.path.insert(0, str(Path(__file__).parent))
+    from fake_llm import FakeLLM
+    fake = FakeLLM(command="rm -f absent.txt; echo ok > result.txt && git add result.txt && "
+                           "git commit -qm resultat").start()
+    try:
+        job = tmp_path / "job.json"
+        job.write_text(json.dumps({
+            "jobs_dir": str(tmp_path / "jobs"), "n_samples": 1, "n_concurrent_trials": 1,
+            "environment": {"import_path": "bench.harbor.sandbox_local:LocalProcessEnvironment",
+                            "kwargs": {"root_dir": str(tmp_path / "roots"), "secret_keys": keys}},
+            "agents": [{"import_path": import_path, "model_name": model,
+                        "kwargs": {"bench_config": c}} for c in ("C0", "C4")],
+            "datasets": [{"path": str(PROBE)}]}))
+        env = {**os.environ, "HARBOR_TELEMETRY": "off", "PYTHONPATH": str(REPO),
+               "OPENCODE_ONYXIA_BASE_URL": fake.base_url, "OPENCODE_ONYXIA_API_KEY": "factice",
+               "ANTHROPIC_BASE_URL": fake.root_url, "ANTHROPIC_API_KEY": "sk-ant-factice"}
+        # le PATH local reduit du sandbox doit trouver claude (~/.local/bin)
+        env["PATH"] = f"{Path.home() / '.local' / 'bin'}{os.pathsep}{env['PATH']}"
+        r = subprocess.run([str(Path(sys.executable).parent / "harbor"), "run", "-c", str(job),
+                            "--job-name", "e2e", "-y"], cwd=REPO, env=env, capture_output=True,
+                           text=True, timeout=600, check=False)
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    finally:
+        fake.stop()
+    by_config = {}
+    for trial in (tmp_path / "jobs" / "e2e").glob("probe__*"):
+        result = json.loads((trial / "result.json").read_text())
+        meta = json.loads((trial / "agent" / AGENT_META).read_text())
+        t = parse_transcript(kind, (trial / "agent" / TRANSCRIPT).read_text())
+        by_config[meta["config"]] = (result, meta, t)
+    c0, c4 = by_config["C0"], by_config["C4"]
+    for result, meta, t in (c0, c4):
+        assert result.get("exception_info") is None and meta["outcome"] == "ok"
+        assert t.assistant_turns >= 2 and t.tokens_total > 0
+    assert c0[0]["agent_info"]["name"].endswith("-C0")
+    assert c0[0]["verifier_result"]["rewards"] == {"functional": 1.0}
+    assert c4[0]["verifier_result"]["rewards"] == {"functional": 0.0}
+    assert c0[2].permission_rejections == 0 and c4[2].permission_rejections == 1
+    context_file = "AGENTS.md" if kind == "opencode" else "CLAUDE.md"
+    assert context_file not in c0[1]["layer_files"] and context_file in c4[1]["layer_files"]
+    with_context = ["Data science on Onyxia" in json.dumps(b)
+                    for b in fake.requests if b.get("tools")]
+    assert any(with_context) and not all(with_context)

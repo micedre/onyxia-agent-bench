@@ -204,7 +204,7 @@ Layer placement checks:
 - [x] Phase 0 — cluster spike (go/no-go): **GO** (2026-12-16; findings in Notes, material in `spike/`)
 - [x] Phase 1 — tasks + ported core (2026-12-16; see Notes)
 - [x] Phase 2 — sandboxes (k8s, local) (2026-12-16; see Notes)
-- [ ] Phase 3 — agents
+- [x] Phase 3 — agents (2026-12-16; see Notes)
 - [ ] Phase 4 — verifier pod
 - [ ] Phase 5 — running, reporting, Argo
 - [ ] Phase 6 — C0 parity, re-baseline, README
@@ -406,3 +406,64 @@ Deviations and findings:
   the pod paths, so it runs unchanged in both sandboxes. `test.sh` already uses
   `${BENCH_LIB:-/opt/bench-lib}`.
 - Capabilities are still Harbor's defaults. CPU/memory stay sandbox kwargs (see Phase 1).
+
+#### 2026-12-16 — Phase 3 results
+Done:
+- `bench/harbor/agents.py`: `BenchOpenCode(OpenCode)` and `BenchClaudeCode(ClaudeCode)`, with kwarg
+  `bench_config` (C0..C4). The name `config` is taken by Harbor's native agent config.
+  - `configure()` checks the binary, then renders the rung into the global dir:
+    `/tmp/bench-xdg-config/opencode` or `/tmp/bench-claude-config`.
+  - `run()` runs the legacy pod command: opencode `--agent build`, no skip-permissions; claude
+    `--setting-sources user --strict-mcp-config --no-session-persistence`, no bypass.
+  - stdout goes to `/logs/agent/bench-transcript.ndjson`, stderr to `bench-agent-stderr.txt`.
+    `bench-agent.json` records the config, layer digest, argv (instruction masked), version,
+    exit code and outcome.
+- Classification (`failure_for`, same split as the legacy `cell_status`):
+  - The agent did work (tokens > 0 or at least one tool call): rc 0 → ok; rc ≠ 0 →
+    `NonZeroAgentExitCodeError` (agent_error, graded, valid).
+  - rc 137 → `BenchAgentKilledError`.
+  - No work → `ApiUsageLimitError` / `AgentAuthenticationError` / `ModelNotFoundError`, named
+    by Harbor's patterns plus ours. Anything else → `BenchAgentNoOutputError`.
+  - Binary missing → `BenchAgentMissingError` at setup.
+  - `BENCH_ERROR_POLICY` (to put in `override_error_policy` in Phase 5) makes these
+    no-retry, no-grade, invalid.
+- Harbor resolves no model connection: `MODEL_CONNECTION = None`, plus overrides of
+  `resolve_model_connection_config` (ClaudeCode crashed without it) and
+  `check_model_credentials`. Keys come only from the sandbox. One agent name per rung
+  (`bench-opencode-C4`), because Harbor groups its stats by name.
+- Tests:
+  - `test_harbor_agents.py`: classification, policies, command lines, fake binary on the
+    local sandbox for every outcome, and **real CLIs against a fake model**
+    (`tests/fake_llm.py`, OpenAI and Anthropic streaming) C0 vs C4 through `harbor run`.
+  - `test_harbor_contract.py`: pinned version, inherited behaviours, agent preflight.
+  - Suite: 488 passed, 1 pre-existing failure (t07).
+
+Validated on the cluster (run-id `harbor-p3-e2e`, fake model served from the dev pod, which any
+namespace pod may reach). Image versions: opencode 1.18.29, claude 2.1.286.
+- C0 reward 1, C4 reward 0 for both agents. The fake model's command (`rm …; echo … > f && git
+  commit`) is refused at C4, and the rejection is counted.
+- The C1+ context reaches the prompt only at C4. No pods left; the Secret was deleted by hand.
+
+Deviations and findings:
+- `CLAUDE_CONFIG_DIR` is `/tmp/bench-claude-config`, the legacy path, not `/logs/agent/sessions`:
+  Claude writes its state there, which doesn't belong in artifacts. With
+  `--no-session-persistence` (as legacy) there is no Claude ATIF trajectory; context tokens come
+  from our parser.
+- Prompt passed as an argument, as legacy (≤ 844 bytes; 100 kB guard), not via stdin. No in-pod
+  `timeout -k`: Harbor's agent timeout plus the sandbox TERM/KILL covers it.
+- `install()` never installs (it raises `BenchAgentMissingError`). `skip_install` defaults to
+  true in `__init__`, because Harbor passes it explicitly.
+- **rc 0 with no work is now excluded** (`BenchAgentNoOutputError`); legacy counted it as `ok`,
+  a silent zero. Keep this in mind for the Phase 6 C0 parity run.
+- **opencode refusal wording**: 1.18.29 (image) says "rejected permission", 2.5.1 says "cannot ask
+  the user for permission". The parser now accepts both; it was counting 0 on 2.5.1.
+- **Claude C4 ≠ opencode C4 on output redirections**: Claude refuses `echo ok > f` even though
+  `echo*` is allowed; opencode accepts it. This predates the rewrite (same translation as
+  legacy). Document it with the Claude arm (Phase 6).
+- The Phase 0 observation `permissionMode: auto` is not reproduced: with the agents' exact
+  command, the image's claude 2.1.286 (and 2.1.348 locally) reports `default`. Deny rules and
+  unlisted commands are refused.
+- `ANTHROPIC_BASE_URL` was added to the agent-key allowlist (not a secret: gateway or fake
+  model). The local sandbox maps `/installed-agent`.
+- Cosmetic: Harbor logs "LiteLLM could not resolve model 'onyxia/...'".
+

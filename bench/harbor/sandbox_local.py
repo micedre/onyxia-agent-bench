@@ -8,7 +8,8 @@ onyxia-k8s (bench/harbor/sandbox_k8s.py).
 Chaque session a sa racine temporaire, qui joue le role du systeme de fichiers du pod pour les
 prefixes que Harbor et le banc utilisent :
 
-    /tmp  /logs  /tests  /solution  /runtime  /opt/bench-lib   ->   <racine>/tmp, <racine>/logs...
+    /tmp  /logs  /tests  /solution  /runtime  /opt/bench-lib  /installed-agent
+                                              ->   <racine>/tmp, <racine>/logs...
 
 * les operations de fichiers de Harbor (upload, download, dossiers a vider, tests de chemin) sont
   faites directement sur cette arborescence ; vider/supprimer un chemin hors racine est refuse ;
@@ -55,7 +56,10 @@ from bench.harbor.common import (
 from bench.workspace import build_initial_workspace
 
 # Plus long d'abord : /opt/bench-lib avant tout prefixe plus court.
-MAPPED_PREFIXES = (LIB_DIR, "/solution", "/runtime", "/tests", "/logs", "/tmp")
+# /installed-agent : cree par BaseInstalledAgent.setup() (en root dans un conteneur), jamais
+# a la racine de l'hote.
+MAPPED_PREFIXES = (LIB_DIR, "/installed-agent", "/solution", "/runtime", "/tests", "/logs",
+                   "/tmp")
 # Variables de l'hote transmises aux commandes (outils, locale) ; rien d'autre.
 BASE_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "USER", "LOGNAME", "SHELL",
             "UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR")

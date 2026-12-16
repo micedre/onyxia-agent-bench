@@ -34,6 +34,7 @@ ALLOWED_SECRET_KEYS = frozenset({
     "OPENCODE_ONYXIA_BASE_URL", "OPENCODE_ONYXIA_API_KEY",
     "OPENCODE_CUSTOM_BASE_URL", "OPENCODE_CUSTOM_API_KEY",
     "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",   # pas un secret : passerelle (ou faux modele de test) pour Claude Code
 })
 
 
