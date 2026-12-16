@@ -277,10 +277,17 @@ class _BenchAgent:
                 self.CLASSIFY_COMMAND, SimpleNamespace(return_code=result.return_code,
                                                        stdout=stdout, stderr=stderr))
         failure = failure_for(result.return_code, transcript, cause)
-        await self._write_meta(environment, self._meta(
+        meta = self._meta(
             argv=shown, env=self._env(), exit_code=result.return_code, agent_s=agent_s,
             assistant_turns=transcript.assistant_turns, tokens_total=transcript.tokens_total,
-            outcome=type(failure).__name__ if failure else "ok"))
+            outcome=type(failure).__name__ if failure else "ok")
+        try:
+            await self._write_meta(environment, meta)
+        except Exception as e:  # noqa: BLE001 - la classification prime sur le televersement
+            # Conteneur mort (OOM : avec cgroup v2, Kubernetes tue TOUT le conteneur, `sleep`
+            # compris - constate en phase 6) : la copie locale de bench-agent.json est a jour,
+            # et l'exception a lever reste celle de la fin de run, pas celle du televersement.
+            self.logger.warning(f"{AGENT_META} non televerse : {e}")
         if failure is not None:
             raise failure
 

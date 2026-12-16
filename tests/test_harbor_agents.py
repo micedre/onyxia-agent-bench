@@ -176,7 +176,8 @@ def fake_opencode(tmp_path, monkeypatch):
     return bin_dir, set_behaviour
 
 
-def _run_agent(tmp_path: Path, agent, *, secret_keys=()) -> tuple[AgentContext, Exception | None]:
+def _run_agent(tmp_path: Path, agent, *, secret_keys=(),
+               dead_after_exec: bool = False) -> tuple[AgentContext, Exception | None]:
     trial = tmp_path / "trial"
     trial.mkdir(exist_ok=True)
     env = LocalProcessEnvironment(
@@ -191,6 +192,18 @@ def _run_agent(tmp_path: Path, agent, *, secret_keys=()) -> tuple[AgentContext, 
         await env.start(force_build=False)
         try:
             await agent.setup(env)
+            if dead_after_exec:     # comme un pod tue (OOM) : plus d'echange apres l'exec
+                real_exec, real_upload = env.exec, env.upload_file
+
+                async def exec_then_die(*a, **k):
+                    res = await real_exec(*a, **k)
+                    if "opencode run" in (a[0] if a else k.get("command", "")):
+                        env.upload_file = dead_upload
+                    return res
+
+                async def dead_upload(*a, **k):
+                    raise RuntimeError("container not found (\"cell\")")
+                env.exec, env.upload_file = exec_then_die, real_upload
             try:
                 await agent.run("Ecris result.txt", env, context)
             except Exception as e:  # noqa: BLE001 - renvoyee au test
@@ -247,6 +260,18 @@ def test_local_run_failures(tmp_path, fake_opencode, stdout, rc, expected):
     assert type(failure) is expected
     meta = json.loads((logs / AGENT_META).read_text())
     assert meta["exit_code"] == rc and meta["outcome"] == expected.__name__
+
+
+def test_killed_agent_keeps_its_classification_when_the_pod_is_gone(tmp_path, fake_opencode):
+    """OOM : Kubernetes tue tout le conteneur ; le televersement final de bench-agent.json
+    echoue, mais l'essai reste `BenchAgentKilledError` (statut oom), pas une RuntimeError."""
+    _, set_behaviour = fake_opencode
+    set_behaviour("", 137)
+    logs = tmp_path / "logs"
+    agent = BenchOpenCode(logs_dir=logs, model_name=MODEL, bench_config="C0")
+    _, failure = _run_agent(tmp_path, agent, dead_after_exec=True)
+    assert type(failure) is BenchAgentKilledError
+    assert json.loads((logs / AGENT_META).read_text())["outcome"] == "BenchAgentKilledError"
 
 
 def test_missing_binary_fails_setup(tmp_path, monkeypatch):
