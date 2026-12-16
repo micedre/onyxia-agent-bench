@@ -198,7 +198,8 @@ class LocalProcessEnvironment(BaseEnvironment):
         out.update(GIT_IDENTITY_ENV)
         out.update(bench_env(workdir=self.path_map.to_host(self.task_env_config.workdir or "/tmp"),
                              logs_dir=self.path_map.to_host(LOGS_DIR),
-                             lib_dir=self.path_map.to_host(LIB_DIR)))
+                             lib_dir=self.path_map.to_host(LIB_DIR),
+                             image="local"))   # outils de l'hote, pas l'image declaree
         for k, v in (self._merge_env(env) or {}).items():
             out[k] = self.path_map.rewrite(v)
         return out

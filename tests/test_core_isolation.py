@@ -13,9 +13,12 @@ from bench.transcripts import parse_transcript
 
 REPO = Path(__file__).resolve().parent.parent
 CORE = ["bench.schema", "bench.grading", "bench.outcome", "bench.transcripts", "bench.stats",
-        "bench.layers", "bench.registry", "bench.workspace", "bench.cellenv"]
+        "bench.layers", "bench.registry", "bench.workspace", "bench.cellenv",
+        # ce que le pod verifier execute (test.sh -> grade_main)
+        "bench.harbor.grade_main", "bench.harbor.common", "bench.harbor.benchlib"]
 FORBIDDEN = ("harbor", "mlflow", "bench.k8s", "bench.runner", "bench.opencode_driver",
-             "bench.claude_driver", "bench.configs", "bench.agents", "bench.mlflow_logging")
+             "bench.claude_driver", "bench.configs", "bench.agents", "bench.mlflow_logging",
+             "bench.harbor.agents", "bench.harbor.sandbox_k8s", "bench.harbor.sandbox_local")
 
 
 def test_core_modules_import_nothing_from_the_harness():

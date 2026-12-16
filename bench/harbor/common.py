@@ -22,8 +22,18 @@ ROLE_VERIFIER = "verifier"
 WORKDIR_ENV = "BENCH_WORKDIR"
 LOGS_ENV = "BENCH_LOGS_DIR"
 LIB_ENV = "BENCH_LIB"
+IMAGE_ENV = "BENCH_IMAGE"      # image du sandbox (« local » hors pod), notee par le verifier
+WORKDIR = "/tmp/bench-cell"    # [environment].workdir de toutes les taches
 LOGS_DIR = "/logs"
 LIB_DIR = "/opt/bench-lib"
+
+# Fichiers echanges entre l'agent (bench/harbor/agents.py) et le verifier (grade_main.py) :
+# dans `<logs>/agent/` (collectes comme artefacts, cf. task.toml), puis `<logs>/verifier/`.
+AGENT_TRANSCRIPT = "bench-transcript.ndjson"
+AGENT_STDERR = "bench-agent-stderr.txt"
+AGENT_META = "bench-agent.json"
+GRADE_REPORT = "grade_report.json"
+REWARD = "reward.json"
 # Dossiers de logs conventionnels de Harbor, crees au demarrage (sinon l'artefact
 # conventionnel /logs/artifacts est note « failed », constate en phase 0).
 LOG_SUBDIRS = ("/logs/agent", "/logs/verifier", "/logs/artifacts")
@@ -61,5 +71,6 @@ def secret_data_from_env(keys: Iterable[str], environ: Mapping[str, str]) -> dic
     return {k: environ[k] for k in keys}
 
 
-def bench_env(*, workdir: str, logs_dir: str = LOGS_DIR, lib_dir: str = LIB_DIR) -> dict[str, str]:
-    return {WORKDIR_ENV: workdir, LOGS_ENV: logs_dir, LIB_ENV: lib_dir}
+def bench_env(*, workdir: str, image: str, logs_dir: str = LOGS_DIR,
+              lib_dir: str = LIB_DIR) -> dict[str, str]:
+    return {WORKDIR_ENV: workdir, LOGS_ENV: logs_dir, LIB_ENV: lib_dir, IMAGE_ENV: image}

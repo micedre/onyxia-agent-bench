@@ -205,7 +205,7 @@ Layer placement checks:
 - [x] Phase 1 — tasks + ported core (2026-12-16; see Notes)
 - [x] Phase 2 — sandboxes (k8s, local) (2026-12-16; see Notes)
 - [x] Phase 3 — agents (2026-12-16; see Notes)
-- [ ] Phase 4 — verifier pod
+- [x] Phase 4 — verifier pod (2026-12-16; see Notes)
 - [ ] Phase 5 — running, reporting, Argo
 - [ ] Phase 6 — C0 parity, re-baseline, README
 - [ ] Phase 7 — delete old plumbing (tag legacy-harness-v0 first)
@@ -466,4 +466,56 @@ Deviations and findings:
 - `ANTHROPIC_BASE_URL` was added to the agent-key allowlist (not a secret: gateway or fake
   model). The local sandbox maps `/installed-agent`.
 - Cosmetic: Harbor logs "LiteLLM could not resolve model 'onyxia/...'".
+
+#### 2026-12-16 — Phase 4 results
+Done:
+- `bench/harbor/grade_main.py`, run by the canonical `tests/test.sh` with `PYTHONPATH=$BENCH_LIB`.
+  - **Inputs:** the restored workspace, `bench-transcript.ndjson` (parsed with the parser named
+    in `bench-agent.json`; an empty transcript without it, e.g. for the `oracle` agent), and
+    `files_changed` (`git status`, as legacy). The task's `grade(ctx)` is called with the same
+    context as legacy, minus `task` and the run record, which graders never read.
+  - **`reward.json`:** only the measured quality axes plus `combined`.
+  - **`grade_report.json`:** checks, axis scores, grader metrics, `files_changed`, the agent's
+    outcome, and the grader environment (lib digest, `BENCH_IMAGE`, Python).
+  - **No reward**, hence Harbor's invalid `RewardFileNotFoundError`, when the workspace or its
+    `.git` is missing, or when no quality axis is measured. An empty `{}` would be accepted by
+    Harbor as a valid graded trial.
+- Shared file names moved to `common.py`. The verifier bundle (`BENCH_LIB_FILES`) now also
+  holds `common.py`, `benchlib.py` and `grade_main.py`, so the pod reports the same lib digest as
+  the repo. `BENCH_IMAGE` is set by both sandboxes (`local` for the local one).
+- `tests/resources/harbor_graded/`: probe task graded through the real path (test.sh →
+  grade_main). The real-CLI agent tests (Phase 3) now use it.
+- Tests (`test_harbor_grade_main.py`, 28):
+  - **Same checks and reward as legacy `runner.grade_run` on all 21 tasks**, efficiency aside.
+  - Edge cases: no workspace, grader crash (`grader_error` check, as legacy), only unmeasured
+    axes, no agent metadata.
+  - `test.sh` run from a copy of the lib only.
+  - A local `harbor run`.
+  - `grade_main` added to the import-isolation test.
+  - Suite: 516 passed, 1 pre-existing failure (t07 local Quarto).
+
+Cluster validation (run-ids `harbor-p4-verif`, `harbor-p4-solved`):
+- Verifier pod environment: Python 3.13.15, pyyaml 6.0.3, pandas 3.0.5, pyarrow 25.0.1,
+  uv 0.12.10; the bench lib imports. Legacy grading ran in the Argo runner with the same image
+  parameter, so the toolset doesn't change.
+- `nop` agent on the graded probe plus t01/t02/t07: pod grades equal to local grades on the
+  same untouched workspaces, with the same lib digest.
+- `oracle` with reference deliverables taken from the grader tests (scratch copies of t01, t07,
+  t14):
+  - t01 (script run, pandas) and t14 (re-execution through `uv`) give the same rewards in the
+    pod and locally.
+  - t07 renders with Quarto in the pod (functional 1.0, 18 s of grading) but not on this dev
+    machine (0.6). That is the known local failure; the pod is right.
+
+Findings and adjustments:
+- **Default `ready_timeout_sec` raised from 180 to 420 s.** A cold image pull on a fresh node
+  took over 3 min; it stays under Harbor's 600 s start timeout so our diagnosis survives.
+- **Phase 5, task filter:** Harbor's `task_names` ignores a name that matches nothing as long as
+  another name matches (a misspelt `t14_fix_pipeline` was silently dropped). `bench job` must
+  check the names itself.
+- **Phase 5, metric:** Harbor's default metric averages a missing axis as 0 (the job summary
+  showed platform/repro/safety at 0.333 over 3 tasks that don't all measure them). Confirms the
+  need for `tasks/metric.py` (per-key mean over present keys).
+- Efficiency checks and transcript metrics are no longer computed in the verifier; ingest does
+  them (Phase 5), with the task's budgets and the run's metrics.
 

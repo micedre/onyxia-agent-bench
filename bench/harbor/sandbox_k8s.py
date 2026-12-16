@@ -93,7 +93,10 @@ class OnyxiaK8sOptions(EnvironmentOptions):
                     "le Secret, cree au premier demarrage. Limitees a "
                     "common.ALLOWED_SECRET_KEYS.")
     run_id: str = Field(default="harbor", description="Valeur du label bench/run-id.")
-    ready_timeout_sec: int = Field(default=180, description="Attente max du pod Ready.")
+    # Tirage a froid de l'image sur un noeud neuf : ~2 min 25 s (phase 0), > 3 min constate en
+    # phase 4. Reste sous le delai de demarrage de Harbor (600 s), qui masquerait sinon notre
+    # diagnostic (k8s_failure__<role>.txt).
+    ready_timeout_sec: int = Field(default=420, description="Attente max du pod Ready.")
     max_lifetime_sec: int = Field(
         default=4 * 3600, description="Duree de vie max du pod (sleep + activeDeadlineSeconds).")
     cpu_request: str = "500m"
@@ -415,7 +418,8 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         user: str | int | None = None,
     ) -> ExecResult:
         # `user` ignore : pod mono-utilisateur (uid de l'image), cf. docstring du module.
-        merged_env = {**bench_env(workdir=self.task_env_config.workdir or "/"),
+        merged_env = {**bench_env(workdir=self.task_env_config.workdir or "/",
+                                  image=self.task_env_config.docker_image or ""),
                       **(self._merge_env(env) or {})}
         script = build_exec_script(command, env=merged_env,
                                    cwd=cwd or self.task_env_config.workdir)

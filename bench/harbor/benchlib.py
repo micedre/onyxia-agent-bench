@@ -22,6 +22,9 @@ BENCH_LIB_FILES = (
     "bench/registry.py",
     "bench/cellenv.py",
     "bench/harbor/__init__.py",
+    "bench/harbor/common.py",
+    "bench/harbor/benchlib.py",     # pour que le verifier note l'empreinte de ce qu'il a recu
+    "bench/harbor/grade_main.py",   # point d'entree de tests/test.sh
 )
 
 

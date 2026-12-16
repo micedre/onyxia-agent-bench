@@ -55,15 +55,15 @@ from harbor.models.trial.result import AgentInfo
 from pydantic import Field
 
 from bench.harbor.benchlib import PACKAGE_ROOT
+from bench.harbor.common import AGENT_META, AGENT_STDERR, AGENT_TRANSCRIPT
 from bench.layers import load_ladder, render_claude, render_opencode, tree_digest
 from bench.schema import Transcript
 from bench.transcripts import parse_transcript
 
 CONFIGS_DIR = PACKAGE_ROOT / "configs"
 AGENT_LOGS = EnvironmentPaths.agent_dir            # /logs/agent
-TRANSCRIPT = "bench-transcript.ndjson"
-STDERR = "bench-agent-stderr.txt"
-AGENT_META = "bench-agent.json"
+TRANSCRIPT = AGENT_TRANSCRIPT
+STDERR = AGENT_STDERR
 
 OPENCODE_XDG_CONFIG = "/tmp/bench-xdg-config"     # memes chemins que l'ancien driver pod
 OPENCODE_XDG_DATA = "/tmp/bench-xdg-data"
