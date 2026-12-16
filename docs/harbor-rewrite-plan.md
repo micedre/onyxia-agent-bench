@@ -629,3 +629,66 @@ Results:
   - Next time it happens, the termination reason will be recorded. Possible mitigation for both
     harnesses: a 2 GiB memory request (the observed peak).
 
+#### 2026-12-16 — Phase 6, step 2: C0/C4 re-baselines (context suite, 5 seeds)
+Setup:
+- Argo template `onyxia-agent-bench-harbor`, MLflow experiment `harbor-rebaseline`, one model
+  after the other.
+- Runs at `1e21af0` (trial pods 1 GiB request / 4 GiB limit, 600 s to start): qwen4-35b-moe
+  (r1), glm-5-3-flash, gemma4-26b-moe.
+- Runs at `4d055dd` (2 GiB / 8 GiB, 1500 s to start, 1800 s build timeout): qwen4-35b-moe (r2),
+  qwen3-8-27b.
+- claude-opus-5-5 dropped at the user's request; gemma4-26b-moe and qwen3-8-27b added.
+
+Results. Delta is the paired C4−C0 combined score with its 95% CI and number of pairs; tokens
+are the mean per valid trial.
+
+| run | valid | excluded | delta [95% CI] (n) | tokens C0 → C4 |
+|---|---|---|---|---|
+| qwen4-35b-moe r1 (4 GiB) | 39/50 | 5 oom, 6 never_ran | +0.56 [+0.32, +0.79] (15) | 99k → 747k |
+| qwen4-35b-moe r2 (8 GiB) | 47/50 | 3 oom | +0.40 [+0.22, +0.58] (22) | 70k → 597k |
+| glm-5-3-flash (4 GiB) | 49/50 | 1 oom | +0.43 [+0.24, +0.61] (24) | 100k → 369k |
+| gemma4-26b-moe (4 GiB) | 46/50 | 4 oom | +0.04 [−0.17, +0.26] (21) | 68k → 3,217k |
+| qwen3-8-27b (8 GiB) | 48/50 | 2 oom | +0.46 [+0.29, +0.63] (23) | 118k → 775k |
+
+Per task, the C0 → C4 mean of valid trials:
+
+| task | qwen4 r2 | glm-5-3-flash | gemma4-26b-moe | qwen3-8-27b |
+|---|---|---|---|---|
+| t03 | 0.00 → 1.00 | 0.20 → 1.00 | 0.97 → 1.00 | 0.00 → 1.00 |
+| t09 | 0.67 → 0.96 | 0.00 → 1.00 | 0.50 → 0.70 | 0.33 → 1.00 |
+| t10 | 0.55 → 0.93 | 0.66 → 1.00 | 0.51 → 1.00 | 0.39 → 0.91 |
+| t18 | 0.58 → 1.00 | 0.93 → 0.97 | 0.90 → 0.33 | 0.90 → 1.00 |
+| t23 | 0.91 → 0.94 | 0.91 → 0.98 | 0.79 → 0.61 | 0.88 → 0.93 |
+
+Reading:
+- C4 helps qwen4, glm and qwen3-8 by +0.40 to +0.46, and C4 is near the ceiling on every task.
+  The two qwen4 runs agree: their CIs overlap.
+- gemma4 is the exception, with no gain overall. At C4 it uses 47× the C0 tokens and has 3
+  timeouts, and it loses on t18 (0.90 → 0.33) and t23 (0.79 → 0.61).
+- glm and gemma4 ran at 4 GiB and the others at 8 GiB. The trial pod's memory limit does not
+  enter the score, but their reliability figures are not comparable.
+
+Why the qwen4 r1 trials failed, and what `4d055dd` changed:
+- **6 never_ran (fixed).** These were `EnvironmentStartTimeoutError`: pods stuck in "Pulling
+  image" for more than 18 min on boss7/boss8, cold image pulls; one was a verifier pod.
+  - `4d055dd` gives pods 1500 s to become ready and sets the build-timeout multiplier to 3.
+  - Result: 0 never_ran in r2 and qwen3-8.
+- **The oom kills are not caused by the limit (open).**
+  - Every killed trial in the five runs (15) has `reason=OOMKilled exitCode=137` in
+    `k8s_failure__agent.txt`, 44–263 s into the agent run, on boss4/5/6/8.
+  - Doubling the limit to 8 GiB still left 3/50 (qwen4) and 2/50 (qwen3-8) kills.
+  - The surviving trials peak well below 8 GiB: median 1.5–1.9 GiB, p90 2.4–3.5 GiB, highest
+    4.9 GiB (memory.peak, page cache included). No surviving trial ever hit its limit:
+    `memory.events` max = oom = 0.
+  - A cgroup-limit OOM would almost vanish at twice the observed p90. The likeliest cause is
+    therefore a node-level OOM.
+  - Trial pods are Burstable with a small request, so they get an `oom_score_adj` near 1000,
+    which makes them the kernel's first victims. Kubelet reports `OOMKilled` in both cases.
+  - Node events and metrics are forbidden to the namespace account, so this is not yet proven.
+  - The killed trials show 0 turns only because their transcript, in the dead container, is lost.
+- **Next steps:**
+  - Make trial pods Guaranteed (requests = limits, e.g. 4 GiB and 2 CPUs). The namespace quota
+    caps only the pod count. If the kills disappear, node pressure is confirmed.
+  - Stream the transcript back through `exec`, as the legacy driver did, so that a killed
+    trial keeps its partial log.
+
