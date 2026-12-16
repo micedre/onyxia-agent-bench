@@ -122,3 +122,129 @@ def test_remote_wrapper_and_group_kill_work_with_the_local_sh(tmp_path):
                           check=False).stdout
     assert left.strip() == ""
     assert not Path(f"/tmp/.bench-exec-{token}.pid").exists()
+
+
+# ---------------------------------------------------------------- phase 2 : Secret, lib, preflight
+@pytest.fixture
+def fake_kubectl(tmp_path, monkeypatch):
+    """kubectl factice : chaque appel laisse <n>.argv (et <n>.stdin pour apply/exec) dans un
+    dossier ; `auth can-i` repond yes. Renvoie une fonction qui liste les appels."""
+    log = tmp_path / "kubectl-log"
+    log.mkdir()
+    fake = tmp_path / "bin" / "kubectl"
+    fake.parent.mkdir()
+    fake.write_text(
+        '#!/bin/sh\n'
+        'n=$(ls "$KLOG" | grep -c argv)\n'
+        'printf "%s\\n" "$@" > "$KLOG/$n.argv"\n'
+        'case "$1" in\n'
+        '  auth) echo yes ;;\n'
+        '  apply|exec) cat > "$KLOG/$n.stdin" ;;\n'
+        'esac\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("KLOG", str(log))
+    monkeypatch.setattr(sk, "_SECRETS_READY", set())
+
+    def calls() -> list[tuple[list[str], bytes | None]]:
+        out = []
+        for i in range(len(list(log.glob("*.argv")))):
+            stdin = log / f"{i}.stdin"
+            out.append(((log / f"{i}.argv").read_text().splitlines(),
+                        stdin.read_bytes() if stdin.exists() else None))
+        return out
+    return calls
+
+
+def _opts(**kw) -> sk.OnyxiaK8sOptions:
+    return sk.OnyxiaK8sOptions(namespace="ns", run_id="run 1", **kw)
+
+
+def test_secret_is_created_once_from_named_env_vars(fake_kubectl):
+    environ = {"OPENCODE_ONYXIA_BASE_URL": "https://llm.example", "OPENCODE_ONYXIA_API_KEY": "k-123"}
+    opts = _opts(secret_keys=list(environ))
+    assert sk.ensure_secret("ns", opts, environ) == "bench-run-1-agent"
+    assert sk.ensure_secret("ns", opts, environ) == "bench-run-1-agent"   # deja cree
+    calls = fake_kubectl()
+    assert len(calls) == 1
+    argv, stdin = calls[0]
+    assert argv == ["apply", "-f", "-"]
+    manifest = __import__("json").loads(stdin)
+    assert manifest["kind"] == "Secret" and manifest["stringData"] == environ
+    assert manifest["metadata"]["labels"]["bench/run-id"] == "run-1"
+    assert "k-123" not in " ".join(argv)
+
+
+def test_secret_keys_are_allowlisted_and_never_echoed(fake_kubectl):
+    with pytest.raises(ValueError) as e:
+        sk.ensure_secret("ns", _opts(secret_keys=["MLFLOW_TRACKING_PASSWORD"]),
+                         {"MLFLOW_TRACKING_PASSWORD": "pw-value"})
+    assert "MLFLOW_TRACKING_PASSWORD" in str(e.value) and "pw-value" not in str(e.value)
+    with pytest.raises(ValueError, match="absentes.*OPENCODE_ONYXIA_API_KEY"):
+        sk.ensure_secret("ns", _opts(secret_keys=["OPENCODE_ONYXIA_API_KEY"]), {})
+    assert fake_kubectl() == []
+
+
+def test_agent_pod_mounts_the_derived_secret_name(tmp_path):
+    trial = tmp_path / "trial"
+    trial.mkdir()
+    env = OnyxiaK8sEnvironment(
+        environment_dir=tmp_path, environment_name="t", session_id="t__abc__env",
+        trial_paths=TrialPaths(trial),
+        task_env_config=EnvironmentConfig(docker_image=IMAGE, workdir="/tmp/bench-cell",
+                                          env={sk.ROLE_ENV: "agent"}),
+        namespace="ns", run_id="run 1", secret_keys=["OPENCODE_ONYXIA_API_KEY"])
+    assert _container(env)["envFrom"] == [{"secretRef": {"name": "bench-run-1-agent"}}]
+
+
+def test_delete_secret(fake_kubectl):
+    sk._SECRETS_READY.add(("ns", "bench-run-1-agent"))
+    sk.delete_secret("ns", "bench-run-1-agent")
+    (argv, _), = fake_kubectl()
+    assert argv[:5] == ["delete", "secret", "bench-run-1-agent", "-n", "ns"]
+    assert ("ns", "bench-run-1-agent") not in sk._SECRETS_READY
+
+
+def test_preflight_checks_rights_keys_and_sweeps_only_this_run(fake_kubectl, monkeypatch):
+    monkeypatch.setenv("OPENCODE_ONYXIA_API_KEY", "k-123")
+    OnyxiaK8sEnvironment.preflight({"namespace": "ns", "run_id": "run 1",
+                                    "secret_keys": ["OPENCODE_ONYXIA_API_KEY"]})
+    calls = [argv for argv, _ in fake_kubectl()]
+    checked = {(a[2], a[3]) for a in calls if a[:2] == ["auth", "can-i"]}
+    assert checked == {("create", "jobs"), ("delete", "jobs"), ("create", "pods/exec"),
+                       ("create", "secrets"), ("delete", "secrets")}
+    (sweep,) = [a for a in calls if a[:2] == ["delete", "jobs"]]
+    selector = sweep[sweep.index("-l") + 1]
+    # jamais un menage global : seulement les Jobs de CE sandbox (bench/role) pour CE run
+    assert selector == "app=onyxia-agent-bench,bench/run-id=run-1,bench/role"
+    assert "k-123" not in "".join(" ".join(a) for a in calls)
+    monkeypatch.delenv("OPENCODE_ONYXIA_API_KEY")
+    with pytest.raises(SystemExit, match="OPENCODE_ONYXIA_API_KEY"):
+        OnyxiaK8sEnvironment.preflight({"namespace": "ns",
+                                        "secret_keys": ["OPENCODE_ONYXIA_API_KEY"]})
+
+
+def test_verifier_receives_exactly_the_bench_lib(tmp_path, fake_kubectl):
+    import io
+    import tarfile
+
+    from bench.harbor.benchlib import BENCH_LIB_FILES
+    env = _env(tmp_path, role="verifier", session="t__abc__verifier__trial")
+    env._pod_name = "pod-1"
+    asyncio.run(env._upload_bench_lib())
+    (argv, stdin), = fake_kubectl()
+    assert argv[-1] == "mkdir -p /opt/bench-lib && tar -C /opt/bench-lib -xzf -"
+    with tarfile.open(fileobj=io.BytesIO(stdin), mode="r:gz") as tf:
+        files = sorted(m.name for m in tf.getmembers() if m.isfile())
+    assert files == sorted(BENCH_LIB_FILES)
+
+
+def test_exec_exports_the_bench_paths(tmp_path, fake_kubectl):
+    env = _env(tmp_path, role="agent")
+    env._pod_name = "pod-1"
+    asyncio.run(env.exec("true"))
+    (_, stdin), = fake_kubectl()
+    script = stdin.decode()
+    for line in ("BENCH_WORKDIR=/tmp/bench-cell", "BENCH_LOGS_DIR=/logs",
+                 "BENCH_LIB=/opt/bench-lib", "BENCH_SANDBOX_ROLE=agent"):
+        assert line in script.splitlines()

@@ -203,7 +203,7 @@ Layer placement checks:
 - [x] Step 0 — plan committed on `feat/harbor-rewrite` (2026-12-16)
 - [x] Phase 0 — cluster spike (go/no-go): **GO** (2026-12-16; findings in Notes, material in `spike/`)
 - [x] Phase 1 — tasks + ported core (2026-12-16; see Notes)
-- [ ] Phase 2 — sandboxes (k8s, local)
+- [x] Phase 2 — sandboxes (k8s, local) (2026-12-16; see Notes)
 - [ ] Phase 3 — agents
 - [ ] Phase 4 — verifier pod
 - [ ] Phase 5 — running, reporting, Argo
@@ -329,3 +329,80 @@ Seen, not fixed (pre-existing):
 - `tests/test_t02_outcome_grading.py::test_leading_zero_loss_is_caught_but_medians_still_credited`
   failed once in a full run and then passed in 3 runs (alone and in full suites). It re-executes a
   script through `uv`, so it is probably timing-sensitive. Watch it.
+
+#### 2026-12-16 — Phase 2 results
+Done:
+- `bench/harbor/common.py`: shared by both sandboxes.
+  - Roles (`BENCH_SANDBOX_ROLE`, with a fallback on Harbor's `__verifier__` session name).
+  - Exported paths `BENCH_WORKDIR`, `BENCH_LOGS_DIR`, `BENCH_LIB`.
+  - The allowlist of agent keys: `OPENCODE_ONYXIA_*`, `OPENCODE_CUSTOM_*`,
+    `CLAUDE_CODE_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`. MLflow credentials are refused by design.
+  - Errors name keys only, never values.
+- `bench/harbor/benchlib.py`: the grading subset of `bench` copied into verifier pods at
+  `/opt/bench-lib` (`BENCH_LIB_FILES`). **Phase 4 must add `bench/harbor/grade_main.py`** to it.
+  `test_core_isolation.py::test_bench_lib_is_self_sufficient` imports the subset and every task's
+  `grade.py` from a copy alone, outside the repo (mutation-checked: removing `outcome.py` fails it).
+- `sandbox_k8s.py`:
+  - With `secret_keys` (kwarg), it creates the agent Secret `bench-<run_id>-agent`. This happens
+    once per process (thread lock), the manifest goes through stdin, and the values come from the
+    Harbor process env. `delete_secret()` is there for the Phase 5 plugin.
+  - Verifier pods get the bench lib. Every `exec` exports `BENCH_*`.
+  - `preflight()` checks the extra secrets rights and that the keys are present, then sweeps
+    **only this run's** Jobs (selector `app,bench/run-id=<run>,bench/role`).
+- `sandbox_local.py` (`bench.harbor.sandbox_local:LocalProcessEnvironment`), as planned:
+  - Each session gets a temp root that maps `/tmp`, `/logs`, `/tests`, `/solution`, `/runtime`
+    and `/opt/bench-lib`.
+  - File ops are done directly on the filesystem. Destructive ops refuse any path outside the
+    root.
+  - `exec` rewrites path prefixes on token boundaries (already-translated paths are protected)
+    in the command, the cwd and env values, but **not inside scripts**: scripts use the `BENCH_*`
+    variables.
+  - Host env is reduced to an allowlist, and `HOME` is redirected into the root, so the user's
+    opencode/Claude config and credentials don't leak in. uv caches are kept.
+  - Agent keys reach the agent role only. Each exec gets its own process group: TERM then KILL on
+    timeout or cancellation, and a kill at `stop()`.
+  - `docker_image` and `user=` are ignored: the tools are the host's.
+- `tests/resources/harbor_probe/probe/`: a task with the same shape as the real ones (seeded
+  workspace, artifacts, separate verifier), solved by Harbor's `oracle` agent. Its `test.sh`
+  writes a report of what the verifier sees.
+- Tests:
+  - `test_harbor_sandbox_local.py` (12): path translation of the commands built by Harbor's
+    own helpers, path guards, reduced env and per-role keys, group kill, lib in the verifier,
+    and a real `harbor run` end to end.
+  - `test_harbor_sandbox_k8s.py` (+7, fake `kubectl`): Secret via stdin, never in argv, once;
+    allowlist; envFrom name; delete; preflight rights and scoped selector; lib tar content;
+    `BENCH_*` in the exec script.
+  - Suite: 459 passed, 1 pre-existing failure (t07 Quarto).
+
+Cluster validation (run-ids `harbor-p2`, `harbor-p2b`; other runs' objects untouched):
+- 2 concurrent probe trials, oracle agent: both reward 1.0. The verifier saw the 2 commits, the
+  untracked `.env`, no `.venv` (excluded), the bench lib, the agent transcript, and no agent
+  key. The agent saw the key.
+- The Secret was created once and mounted only on agent pods. Pod events show each agent pod
+  killed before its verifier pod is scheduled: ≤ 1 pod per trial.
+- Nothing left afterwards; the Secret was deleted by hand with `delete_secret` (the plugin will
+  do it in Phase 5).
+- Bad image (`ready_timeout_sec=40`): `EnvironmentStartTimeoutError` after ~40 s,
+  `k8s_failure__agent.txt` holds the `ErrImagePull`/NotFound diagnosis, no verification ran,
+  and nothing was left on the cluster.
+
+Deviations and findings:
+- **Preflight sweep scoped to the run, not age-based** like the legacy `k8s.sweep_orphans`.
+  The legacy sweep deletes *other runs'* Jobs and Secrets older than 2× the max task timeout,
+  so two overlapping legacy runs can break each other. Seen, not fixed: the legacy harness goes
+  away in Phase 7.
+- **Consequence for Phase 5: `run_id` must be unique per Harbor job.** Two concurrent jobs
+  with the same `run_id` would sweep each other's Jobs at preflight and share (then delete) the
+  same Secret. `bench job` derives it from the job name, the separate t11 job included.
+- Harbor catches `asyncio.TimeoutError` around `environment.start()`, and
+  `EnvironmentStartTimeoutError` is a subclass of it. So our error is re-wrapped as
+  "Environment start timed out after <build timeout> seconds". The type is kept, so retry and
+  policies still work. The real reason is in the cause chain and in `k8s_failure__<role>.txt`:
+  Phase 5 ingest takes it from there, not from the message.
+- After a failed start, Harbor still tries to download logs and artifacts. The sandbox raises
+  "sandbox non demarre", so `trial.log` shows ERROR tracebacks and the artifacts are marked
+  failed. Kept on purpose: a loud failure, not a silently empty download.
+- Phase 4: `grade_main` takes its paths from `BENCH_WORKDIR`/`BENCH_LOGS_DIR`, defaulting to
+  the pod paths, so it runs unchanged in both sandboxes. `test.sh` already uses
+  `${BENCH_LIB:-/opt/bench-lib}`.
+- Capabilities are still Harbor's defaults. CPU/memory stay sandbox kwargs (see Phase 1).

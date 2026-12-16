@@ -1,0 +1,23 @@
+# Tache de sonde des sandboxes (tests/test_harbor_sandbox_local.py) : meme forme que les vraies
+# taches (workspace restaure dans un verifier separe, artefacts, roles), resolue par l'agent
+# `oracle` de Harbor (solution/solve.sh). test.sh ecrit un rapport de ce que voit le verifier.
+schema_version = "1.4"
+artifacts = [
+  { source = "/tmp/bench-cell", exclude = [".venv", "node_modules", "__pycache__", ".cache"] },
+  "/logs/agent/bench-transcript.ndjson",
+  "/logs/agent/bench-agent.json",
+]
+[task]
+name = "onyxia-agent-bench/probe"
+[agent]
+timeout_sec = 60.0
+[environment]
+docker_image = "ignored/locally:tag"
+workdir = "/tmp/bench-cell"
+env = { BENCH_SANDBOX_ROLE = "agent" }
+[verifier]
+timeout_sec = 60.0
+environment_mode = "separate"
+[verifier.environment]
+workdir = "/tmp/bench-cell"
+env = { BENCH_SANDBOX_ROLE = "verifier" }
