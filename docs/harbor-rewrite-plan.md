@@ -201,7 +201,7 @@ Layer placement checks:
 
 ## Progress
 - [x] Step 0 — plan committed on `feat/harbor-rewrite` (2026-12-16)
-- [ ] Phase 0 — cluster spike (go/no-go)
+- [x] Phase 0 — cluster spike (go/no-go): **GO** (2026-12-16; findings in Notes, material in `spike/`)
 - [ ] Phase 1 — tasks + ported core
 - [ ] Phase 2 — sandboxes (k8s, local)
 - [ ] Phase 3 — agents
@@ -220,3 +220,57 @@ Layer placement checks:
 - Open questions for Phase 0: does Harbor keep trial queue order (shuffle still needed?); does a plugin
   SIGINT leave trials as `CancelledError` so `harbor job resume` reruns them; does the
   `[verifier.environment].env` role marker reach our sandbox.
+
+#### 2026-12-16 — Phase 0 results (GO)
+Setup: `harbor==0.28.0` pinned, `requires-python >=3.12` (works on the venv's Python 3.14.7); installed
+package identical to the reviewed source. First version of `bench/harbor/sandbox_k8s.py` and
+`bench/workspace.py` written (kept: they are the start of Phases 1–2), with offline tests
+(`tests/test_harbor_sandbox_k8s.py`, `tests/test_workspace.py`). Spike material: `spike/` (README there).
+Every run used `HARBOR_TELEMETRY=off`; no telemetry id file was ever created.
+
+Confirmed on the cluster (namespace of the in-cluster service account, legacy runs running alongside,
+untouched: spike objects carry `bench/run-id=harbor-spike`, no global sweep):
+- RBAC is enough (create/delete jobs, pods/exec, secrets).
+- emptyDir at `/logs` `/tests` `/solution` `/opt/bench-lib` + ignoring `user=` makes every Harbor-internal
+  "root" op work as uid 1000 (reward rm, `chmod +x test.sh`, artifact tar, `empty_dirs` chmod 777).
+- Workspace seeding (fixtures commit as `bench` + untracked `.env`) → artifact collection → restore in the
+  verifier pod keeps `.git`, both commits and the untracked `.env`. Verifier pod: role marker present,
+  no Secret (`envFrom` only on agent pods), `tests/` uploaded, reward.json + grade_report.json downloaded.
+- Agent timeout (`AgentTimeoutError`): partial agent logs and artifacts collected, verifier still runs, reward
+  kept (valid) — matches the legacy `timeout` status.
+- Plugin sending SIGINT to its own process stops the job cleanly (no leftover pods/Jobs);
+  `harbor job resume -f CancelledError` runs the missing trials (3/3, no duplicates).
+- Queue: FIFO, trials expanded sample → task → agent, so C0..C4 of one (task, sample) run back to back.
+  No native shuffle; residual bias = C0 starts just before C4 inside a block. Accepted; record it in
+  `meta` and document it (time drift now hits the rungs of a block almost equally).
+- Layers in the global config dir work, checked offline (fake local LLM endpoint recording the request,
+  nothing leaves the pod): opencode with `XDG_CONFIG_HOME/opencode` resolves config, model override, the
+  7 agents, 4 commands, skills, `{file:./prompts/…}` and sends AGENTS.md + build prompt in the system
+  prompt, same as the workspace placement (51,202 vs 51,080 chars). Claude with `CLAUDE_CONFIG_DIR` +
+  `--setting-sources user` loads CLAUDE.md (in the request), the layer skills and the 5 subagents; init
+  event identical to the project placement (33 skills C4 vs 18 built-in at C0).
+
+Bugs found and fixed in the sandbox:
+- Pod overlap: `sleep` (PID 1) ignores SIGTERM, so a deleted pod stays ~30 s `Terminating`, and
+  `kubectl delete job --wait` only waits for the Job object (background cascade). Fix:
+  `terminationGracePeriodSeconds: 1` + `--cascade=foreground`. Now ≤ 1 pod per trial (measured with 2
+  concurrent trials). **The legacy driver has the same latent overlap** (`k8s.delete`).
+- Remote kill: the image's `/bin/sh` is dash, whose `kill` rejects `--`. Fix: `kill -TERM -<pgid>` then
+  KILL, per-exec token so only the timed-out exec is killed. Verified: 0 processes left after timeout
+  and after cancellation.
+- `/logs/artifacts` missing → convention artifact reported `failed`; the sandbox now creates the log dirs.
+
+Plan adjustments (to apply in later phases):
+- Phase 1 (converter): `[verifier.environment]` inherits **only** `docker_image` from `[environment]`;
+  `workdir` (and resources) must be repeated there.
+- Phase 3 (agents): opencode ignores SIGTERM while retrying an unreachable endpoint (rc 137 only after
+  KILL): wrap agent commands in `timeout -k <grace> <t>`, not plain `timeout`.
+- Phase 3: Claude Code 2.1.286 reports `permissionMode: auto` in `-p` mode with our settings, in both
+  placements (so not a regression of the rewrite). Check what `auto` implies for the guardrails layer
+  (deny lists still enforced?) before trusting C4 numbers on the Claude arm.
+- Phase 5: the project is not installed in the venv (no `[build-system]`), so the `harbor` CLI only
+  imports `bench` with `PYTHONPATH=.`. Add a build system (or keep the wrapper setting PYTHONPATH).
+- Phase 2: cold image pull ≈ 2 min 25 s on a fresh node, 3 s when cached (same as legacy).
+- Env note: `tests/test_tasks.py::test_t07_frontmatter_and_layer_template_ignored` fails on this
+  machine on `main` too (local Quarto render) — pre-existing, unrelated. Suite on this branch:
+  283 passed + 9 new, 1 pre-existing failure.
