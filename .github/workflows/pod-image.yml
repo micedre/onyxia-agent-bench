@@ -24,7 +24,11 @@ on:
         required: false
         default: ""
       opencode_version:
-        description: "Version d'opencode 2.x (X.Y.Z) a la place de celle de l'image de base ; vide = celle du Dockerfile (vide : celle de la base)"
+        description: "Version d'opencode 2.x (X.Y.Z) a la place de celle de l'image de base ; vide = celle du Dockerfile (vide : celle de la base). Depuis une branche, le tag produit ne doit pas deja exister."
+        required: false
+        default: ""
+      restore_digest:
+        description: "sha256:... : sans rien construire, refaire pointer le tag calcule (memes champs) vers cette image deja publiee (reparer un tag ecrase)."
         required: false
         default: ""
 
@@ -81,7 +85,38 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Depuis une branche, on ne remplace jamais un tag publie (ex. le tag historique, que
+      # tous les task.toml designent) : 17/12/2026, un lancement sans opencode_version l'a
+      # reconstruit et ecrase. Seul main republie ses tags.
+      - name: Guard existing tag
+        if: ${{ !inputs.restore_digest && github.ref_name != github.event.repository.default_branch }}
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if docker manifest inspect "${IMAGE}:${TAG}" >/dev/null 2>&1; then
+            echo "le tag ${TAG} existe deja : une branche ne le remplace pas (opencode_version oubliee ?)"
+            exit 1
+          fi
+
+      - name: Restore tag
+        if: ${{ inputs.restore_digest }}
+        env:
+          TAG: ${{ steps.v.outputs.tag }}
+          DIGEST: ${{ inputs.restore_digest }}
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "digest invalide: $DIGEST"; exit 1; }
+          docker buildx imagetools inspect "${IMAGE}@${DIGEST}" >/dev/null
+          docker buildx imagetools create -t "${IMAGE}:${TAG}" "${IMAGE}@${DIGEST}"
+          {
+            echo "### Tag retabli"
+            echo
+            echo "\`${IMAGE}:${TAG}\` -> \`${DIGEST}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Image tags and labels
+        if: ${{ !inputs.restore_digest }}
         id: meta
         uses: docker/metadata-action@v6
         with:
@@ -94,6 +129,7 @@ jobs:
 
       # 1) build dans le daemon local, sans pousser : on teste avant de publier
       - name: Build (not pushed)
+        if: ${{ !inputs.restore_digest }}
         uses: docker/build-push-action@v7
         with:
           context: docker/pod
@@ -111,6 +147,7 @@ jobs:
 
       # Aucun jeton, aucune depense : on verifie que l'image contient ce que le benchmark suppose.
       - name: Smoke test
+        if: ${{ !inputs.restore_digest }}
         env:
           CLAUDE_VERSION: ${{ steps.v.outputs.claude }}
           OPENCODE_VERSION: ${{ steps.v.outputs.opencode }}
@@ -131,6 +168,7 @@ jobs:
 
       # 2) meme build (couches en cache), cette fois pousse avec les vrais tags
       - name: Build and push
+        if: ${{ !inputs.restore_digest }}
         uses: docker/build-push-action@v7
         with:
           context: docker/pod
@@ -146,6 +184,7 @@ jobs:
           cache-from: type=gha
 
       - name: Summary
+        if: ${{ !inputs.restore_digest }}
         run: |
           {
             echo "### Image publiee"

@@ -101,6 +101,26 @@ def test_workflow_publishes_to_the_expected_package():
         assert "OPENCODE_VERSION=${{ steps.v.outputs.opencode }}" in steps[name]["with"]["build-args"]
 
 
+def test_a_branch_build_never_overwrites_a_published_tag():
+    """17/12/2026 : un lancement depuis une branche, sans opencode_version, a reconstruit et
+    ecrase le tag historique. Depuis une branche, un tag existant arrete le build avant toute
+    construction ; un tag ecrase se repare sans construire (restore_digest)."""
+    steps = WORKFLOW["jobs"]["build"]["steps"]
+    order = [s.get("name") for s in steps]
+    by_name = {s.get("name"): s for s in steps}
+    guard = by_name["Guard existing tag"]
+    assert "github.event.repository.default_branch" in guard["if"]
+    assert "docker manifest inspect" in guard["run"] and "exit 1" in guard["run"]
+    assert order.index("Guard existing tag") < order.index("Build (not pushed)")
+    trig = WORKFLOW.get("on", WORKFLOW.get(True))
+    assert "restore_digest" in trig["workflow_dispatch"]["inputs"]
+    restore = by_name["Restore tag"]
+    assert restore["if"] == "${{ inputs.restore_digest }}"
+    assert "imagetools create" in restore["run"] and "sha256:[0-9a-f]{64}" in restore["run"]
+    for name in ("Image tags and labels", "Build (not pushed)", "Smoke test", "Build and push"):
+        assert by_name[name]["if"] == "${{ !inputs.restore_digest }}", name
+
+
 def test_smoke_test_checks_the_pinned_version_and_the_task_libs():
     run = next(s["run"] for s in WORKFLOW["jobs"]["build"]["steps"] if s.get("name") == "Smoke test")
     for needle in ("claude --version", "opencode --version", "OPENCODE_VERSION", "sklearn",
