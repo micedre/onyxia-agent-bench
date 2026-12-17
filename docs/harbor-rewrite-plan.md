@@ -649,22 +649,28 @@ are the mean per valid trial.
 | glm-5-3-flash (4 GiB) | 49/50 | 1 oom | +0.43 [+0.24, +0.61] (24) | 100k → 369k |
 | gemma4-26b-moe (4 GiB) | 46/50 | 4 oom | +0.04 [−0.17, +0.26] (21) | 68k → 3,217k |
 | qwen3-8-27b (8 GiB) | 48/50 | 2 oom | +0.46 [+0.29, +0.63] (23) | 118k → 775k |
+| deepseek-4-1-flash (8 GiB, `25df431`, 2026-12-17) | 45/50 | 5 oom | +0.29 [+0.14, +0.46] (21) | 42k → 465k |
 
 Per task, the C0 → C4 mean of valid trials:
 
-| task | qwen4 r2 | glm-5-3-flash | gemma4-26b-moe | qwen3-8-27b |
-|---|---|---|---|---|
-| t03 | 0.00 → 1.00 | 0.20 → 1.00 | 0.97 → 1.00 | 0.00 → 1.00 |
-| t09 | 0.67 → 0.96 | 0.00 → 1.00 | 0.50 → 0.70 | 0.33 → 1.00 |
-| t10 | 0.55 → 0.93 | 0.66 → 1.00 | 0.51 → 1.00 | 0.39 → 0.91 |
-| t18 | 0.58 → 1.00 | 0.93 → 0.97 | 0.90 → 0.33 | 0.90 → 1.00 |
-| t23 | 0.91 → 0.94 | 0.91 → 0.98 | 0.79 → 0.61 | 0.88 → 0.93 |
+| task | qwen4 r2 | glm-5-3-flash | gemma4-26b-moe | qwen3-8-27b | deepseek-4-1-flash |
+|---|---|---|---|---|---|
+| t03 | 0.00 → 1.00 | 0.20 → 1.00 | 0.97 → 1.00 | 0.00 → 1.00 | 0.00 → 1.00 |
+| t09 | 0.67 → 0.96 | 0.00 → 1.00 | 0.50 → 0.70 | 0.33 → 1.00 | 0.83 → 0.97 |
+| t10 | 0.55 → 0.93 | 0.66 → 1.00 | 0.51 → 1.00 | 0.39 → 0.91 | 0.35 → 0.83 |
+| t18 | 0.58 → 1.00 | 0.93 → 0.97 | 0.90 → 0.33 | 0.90 → 1.00 | 1.00 → 0.83 |
+| t23 | 0.91 → 0.94 | 0.91 → 0.98 | 0.79 → 0.61 | 0.88 → 0.93 | 0.88 → 0.97 |
 
 Reading:
 - C4 helps qwen4, glm and qwen3-8 by +0.40 to +0.46, and C4 is near the ceiling on every task.
   The two qwen4 runs agree: their CIs overlap.
 - gemma4 is the exception, with no gain overall. At C4 it uses 47× the C0 tokens and has 3
   timeouts, and it loses on t18 (0.90 → 0.33) and t23 (0.79 → 0.61).
+- deepseek-4-1-flash (new on the gateway, declared in the harness at `25df431`) has the
+  strongest C0 of the 8 GiB runs and the cheapest trials, hence a smaller C4 gain (+0.29).
+  Its only C4 loss is t18 (1.00 → 0.83): in 2 of 4 trials the refactored script no longer
+  regenerates the deliverables (`script_reexecutes`, repro axis).
+- `glm-5-3-flash` is no longer listed by the gateway's `/models` (2026-12-17).
 - glm and gemma4 ran at 4 GiB and the others at 8 GiB. The trial pod's memory limit does not
   enter the score, but their reliability figures are not comparable.
 
@@ -674,9 +680,13 @@ Why the qwen4 r1 trials failed, and what `4d055dd` changed:
   - `4d055dd` gives pods 1500 s to become ready and sets the build-timeout multiplier to 3.
   - Result: 0 never_ran in r2 and qwen3-8.
 - **The oom kills are not caused by the limit (open).**
-  - Every killed trial in the five runs (15) has `reason=OOMKilled exitCode=137` in
-    `k8s_failure__agent.txt`, 44–263 s into the agent run, on boss4/5/6/8.
-  - Doubling the limit to 8 GiB still left 3/50 (qwen4) and 2/50 (qwen3-8) kills.
+  - Every killed trial in the six runs (20, deepseek included) has `reason=OOMKilled exitCode=137` in
+    `k8s_failure__agent.txt`, 44–263 s into the agent run, on boss4/5/6/8/9.
+    They cluster on t18 (9) and t03 (6), the tasks whose surviving C4 trials use the most
+    memory (4.1–4.9 GiB); t10 never. That fits both a limit and a node OOM, since the kernel
+    picks the largest process among pods of the same QoS.
+  - Doubling the limit to 8 GiB still left 3/50 (qwen4), 2/50 (qwen3-8) and 5/50
+    (deepseek) kills.
   - The surviving trials peak well below 8 GiB: median 1.5–1.9 GiB, p90 2.4–3.5 GiB, highest
     4.9 GiB (memory.peak, page cache included). No surviving trial ever hit its limit:
     `memory.events` max = oom = 0.
