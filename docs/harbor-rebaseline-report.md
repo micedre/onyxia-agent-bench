@@ -27,13 +27,15 @@ recalculés par `scripts/rebaseline_report.py` (voir « Reproduire »).
    dépasse sa limite. Les relevés mémoire désignent **opencode lui-même** : son processus
    tient 96 % de la mémoire du conteneur au pic, et grossit de 0,5 à 4 GiB pendant les
    étapes où le modèle met plus de deux minutes à répondre. Les agents tués du run
-   *Guaranteed* sont tous morts pendant une telle étape.
+   *Guaranteed* sont tous morts pendant une telle étape. Le plafond par défaut passe à
+   16 GiB (`c71206a`).
 6. **Les pods d'essai n'étaient pas isolés du namespace** : jeton du ServiceAccount monté et
    variables des Services exposées. Un agent C0 a trouvé le serveur MLflow du namespace et y
    a essayé 20 couples identifiant/mot de passe par défaut (tous refusés, 401). Corrigé en
    `7c4018c` et vérifié sur un run ; une NetworkPolicy reste à poser. Autre fuite : quand
    l'agent affiche son environnement, la clé de la passerelle LLM entre dans son transcript,
-   donc dans l'archive du job stockée dans MLflow (16 essais sur 250 examinés).
+   donc dans l'archive du job stockée dans MLflow (16 essais sur 250 examinés). Masquée
+   avant l'envoi depuis `c71206a`.
 
 ## Protocole
 
@@ -343,8 +345,10 @@ tué (50/50 valides), mais les relevés désignent le responsable.
 
 Le nombre d'agents tués varie d'un run à l'autre (deepseek : 5, 3 puis 0 sur 50) : il
 dépend vraisemblablement du nombre d'étapes très longues, donc de la charge de la passerelle
-LLM. Relever la limite (12 ou 16 GiB) réduirait les exclusions ; le comportement d'opencode
-mérite d'être signalé en amont (`docs/UPSTREAM_FINDINGS.md`).
+LLM. Depuis `c71206a`, le plafond par défaut des pods d'essai est de 16 GiB (demande
+inchangée à 2 GiB : le plafond ne réserve rien sur le nœud), le double de celui auquel les
+agents mouraient ; aucun run n'a encore été fait avec ce plafond. Le comportement
+d'opencode mérite d'être signalé en amont (`docs/UPSTREAM_FINDINGS.md`).
 
 ## Isolation des pods d'essai
 
@@ -383,8 +387,14 @@ exécute `env`, la clé s'écrit dans son transcript, puis dans l'archive du job
 `bench ingest --mlflow` envoie à MLflow. C'est le cas de 16 essais sur les 250 des cinq
 archives examinées (deepseek ×3 runs, qwen4 r1, gemma4). Les `summary.json` et `report.md`
 commités n'en contiennent pas (vérifié contre les valeurs du Secret, sans les afficher).
-Correctif possible : masquer les valeurs du Secret dans les fichiers de l'essai avant
-l'archivage.
+
+Corrigé en `c71206a` (`bench/harbor/redact.py`) : avant l'envoi à MLflow, les valeurs des
+variables secrètes présentes dans l'environnement de l'orchestrateur (clés de l'agent,
+identifiants MLflow) sont remplacées par `<masque:NOM>` dans l'archive du job, le résumé, le
+rapport et les paramètres des runs ; `bench ingest` masque de même les `summary.json` et
+`report.md` qu'il écrit. Le dossier du job lui-même n'est pas modifié. Limite : une valeur
+stockée compressée (objets git du workspace, fichiers `.gz`) n'est pas vue. Les archives des
+runs antérieurs, déjà dans MLflow, contiennent toujours la clé.
 
 ## Limites
 
@@ -408,10 +418,12 @@ l'archivage.
 
 1. Mesurer l'effet `continue_loop_on_deny` seul : barreau C0 + ce réglage (ou réglage dans
    la base), puis re-baseline des modèles. Décision à prendre sur la définition de l'échelle.
-2. Agents tués : relever la limite mémoire des pods agents (12 ou 16 GiB, *Guaranteed*) et
-   signaler en amont la croissance d'opencode pendant les longues étapes du modèle.
-3. Masquer les valeurs du Secret (clé LLM) dans les fichiers d'essai avant l'archivage
-   MLflow.
+2. Agents tués : vérifier sur le prochain run que le plafond de 16 GiB (`c71206a`) les
+   supprime ; signaler en amont la croissance d'opencode pendant les longues étapes du
+   modèle.
+3. Archives MLflow des runs antérieurs à `c71206a` : elles contiennent la clé LLM pour
+   16 essais ; les supprimer ou les remplacer par des archives masquées, et changer la clé
+   si elle a pu être vue.
 4. NetworkPolicy de sortie pour les pods d'essai.
 5. Revoir la suite `context` (t23 ne discrimine plus, t03 change de nature) après le point 1.
 6. Mettre à jour le README (tableaux de deltas) une fois les points 1 et 5 tranchés.

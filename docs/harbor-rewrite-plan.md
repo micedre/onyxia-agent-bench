@@ -784,3 +784,29 @@ Proposed, not done (user decisions):
 - redact Secret values from trial files before archiving;
 - add the egress NetworkPolicy;
 - add the C0 + `continue_loop_on_deny` rung.
+
+#### 2026-12-17 — Phase 6, step 5: 16Gi trial memory limit, secret masking (`c71206a`)
+- **Memory.** The default trial-pod memory limit goes from 8Gi to 16Gi, in
+  `OnyxiaK8sOptions`, `bench job --mem-limit` and the WorkflowTemplate. The request stays
+  at 2Gi.
+  - The limit reserves nothing on the node while requests < limits.
+  - The verifier pod gets the same resources, but it starts only after the agent pod is
+    deleted.
+  - The namespace has no LimitRange, and its quota doesn't cap memory.
+  - Not yet validated by a run.
+- **Masking.** New `bench/harbor/redact.py`. `Redactor.from_env()` replaces the values of
+  `SECRET_VALUE_KEYS` found in the process env with `<masque:NOM>`:
+  - which keys: the agent API keys and tokens, MLflow password/token, AWS secret/session.
+    Gateway URLs are left alone, since they are public. Values under 8 chars are skipped;
+  - what gets masked: raw values and JSON-escaped values;
+  - how: streamed in 1 MiB chunks with an overlap, so a value split across two chunks is
+    still caught.
+  - `log_job` masks MLflow params, the uploaded `summary.json`/`report.md`, and the job
+    archive. The archive is built file by file, symlinks are kept, and the job dir is left
+    untouched.
+  - `ingest` masks the `summary.json`/`report.md` it writes.
+  - Limit: compressed content (git objects, `.gz`) is not seen.
+  - Tests: `tests/test_harbor_redact.py`, plus an end-to-end test in
+    `tests/test_harbor_ingest.py`. Both are mutation-checked: no secrets, and no chunk
+    overlap.
+- Still open: the archives of earlier runs already in MLflow contain the key (16 trials).
