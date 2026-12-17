@@ -167,7 +167,9 @@ def aggregate(records: list[dict], low: str = "C0", high: str = "C4") -> dict:
                     for r in valid if r["config"] == low}
         hi_cells = {(r["task"], r["seed"]): r["axis_scores"].get("combined")
                     for r in valid if r["config"] == high}
-        diffs = [hi_cells[k] - lo_cells[k] for k in lo_cells.keys() & hi_cells.keys()
+        # paires triees : l'ordre d'un ensemble depend du hachage des chaines (PYTHONHASHSEED),
+        # et le bootstrap tire selon cet ordre - sans tri, l'IC varie d'un processus a l'autre
+        diffs = [hi_cells[k] - lo_cells[k] for k in sorted(lo_cells.keys() & hi_cells.keys())
                  if lo_cells[k] is not None and hi_cells[k] is not None]
         delta_paired = bootstrap_ci(diffs)
 
