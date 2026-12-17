@@ -426,8 +426,11 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
                     if (c.get("state") or {}).get("terminated")]
             if not dead:
                 return
+            # qos : un pod Burstable est la premiere victime d'un OOM du NOEUD, un Guaranteed
+            # (requests = limits) non ; distingue les deux causes d'un `OOMKilled` (phase 6)
             lines = [(f"pod={self._pod_name} phase={pod['status'].get('phase')} "
-                      f"node={pod.get('spec', {}).get('nodeName')}")]
+                      f"node={pod.get('spec', {}).get('nodeName')} "
+                      f"qos={pod['status'].get('qosClass')}")]
             lines += [f"conteneur {name} termine : reason={t.get('reason')} "
                       f"exitCode={t.get('exitCode')} startedAt={t.get('startedAt')} "
                       f"finishedAt={t.get('finishedAt')} message={t.get('message') or ''}"

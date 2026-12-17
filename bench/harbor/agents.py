@@ -12,8 +12,9 @@ trajectoire (`harbor view`). Elles remplacent :
   couches. opencode : `--agent build`, SANS `--dangerously-skip-permissions` ; claude :
   `--setting-sources user --strict-mcp-config --no-session-persistence`, SANS mode bypass. Les
   permissions des couches (garde-fous de C4) sont donc reellement appliquees - les agents
-  fournis par Harbor les court-circuitent. stdout -> /logs/agent/bench-transcript.ndjson,
-  stderr a part ; `bench-agent.json` decrit ce que l'agent a recu et comment il s'est termine ;
+  fournis par Harbor les court-circuitent. stdout -> /logs/agent/bench-transcript.ndjson ET
+  diffuse par l'exec (comme l'ancien driver pod), stderr a part ; `bench-agent.json` decrit ce
+  que l'agent a recu et comment il s'est termine ;
 * la classification des fins de run, calee sur les statuts de l'ancien harnais
   (bench/schema.py:cell_status), voir `failure_for()` et `BENCH_ERROR_POLICY`.
 
@@ -64,6 +65,7 @@ CONFIGS_DIR = PACKAGE_ROOT / "configs"
 AGENT_LOGS = EnvironmentPaths.agent_dir            # /logs/agent
 TRANSCRIPT = AGENT_TRANSCRIPT
 STDERR = AGENT_STDERR
+EXIT_CODE = "bench-agent.rc"     # code de sortie de l'agent, a travers le `| tee` (dash : pas de pipefail)
 
 OPENCODE_XDG_CONFIG = "/tmp/bench-xdg-config"     # memes chemins que l'ancien driver pod
 OPENCODE_XDG_DATA = "/tmp/bench-xdg-data"
@@ -285,7 +287,12 @@ class _BenchAgent:
         argv = self._argv(instruction)
         out = shlex.quote((AGENT_LOGS / TRANSCRIPT).as_posix())
         err = shlex.quote((AGENT_LOGS / STDERR).as_posix())
-        command = f"{self._path_prefix()}{shlex.join(argv)} </dev/null >{out} 2>{err}"
+        rc_file = shlex.quote((AGENT_LOGS / EXIT_CODE).as_posix())
+        # stdout va au fichier ET revient par l'exec : si le conteneur meurt (OOM : Kubernetes
+        # tue tout le conteneur), le fichier est perdu mais la partie deja diffusee reste lisible.
+        command = (f"( {self._path_prefix()}{shlex.join(argv)} </dev/null 2>{err}; "
+                   f"echo $? >{rc_file} ) | tee {out}; "
+                   f'rc=$(cat {rc_file} 2>/dev/null); exit "${{rc:-1}}"')
         shown = [a if a != instruction else "<instruction>" for a in argv]
         await self._write_meta(environment, self._meta(argv=shown, env=self._env()))
 
@@ -295,6 +302,12 @@ class _BenchAgent:
 
         stdout, stderr = await self._fetch(environment, TRANSCRIPT), await self._fetch(
             environment, STDERR)
+        streamed = False
+        if not stdout and result.stdout:
+            # fichier illisible (conteneur mort) : la copie diffusee par l'exec en tient lieu,
+            # et devient le transcript de l'essai (ingest, `harbor view`)
+            stdout, streamed = result.stdout, True
+            (self.logs_dir / TRANSCRIPT).write_text(stdout, encoding="utf-8")
         transcript = parse_transcript(self.AGENT, stdout)
         cause = None
         if not did_work(transcript):
@@ -306,7 +319,7 @@ class _BenchAgent:
             argv=shown, env=self._env(), exit_code=result.return_code, agent_s=agent_s,
             assistant_turns=transcript.assistant_turns, tokens_total=transcript.tokens_total,
             outcome=type(failure).__name__ if failure else "ok",
-            **await self._memory(environment))
+            transcript_from_exec=streamed, **await self._memory(environment))
         try:
             await self._write_meta(environment, meta)
         except Exception as e:  # noqa: BLE001 - la classification prime sur le televersement

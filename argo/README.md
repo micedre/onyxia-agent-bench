@@ -32,6 +32,11 @@ Chaque essai = un pod **agent** (seul à recevoir les clés de l'agent) puis un 
 (aucun Secret) qui note le workspace collecté. Le nettoyage de fin de workflow supprime les Jobs
 et le Secret de la campagne entière (label `bench/campaign`), jamais ceux d'une autre campagne.
 
+Ressources des pods d'essai : `trial_mem_request`/`trial_mem_limit` (2Gi/8Gi) et
+`trial_cpu_request`/`trial_cpu_limit` (500m/2). Avec requests = limits pour la mémoire ET le CPU,
+le pod est *Guaranteed* : il n'est plus la première victime d'un manque de mémoire du nœud (cf.
+`docs/harbor-rewrite-plan.md`, phase 6). Ce réglage réserve toute la limite sur le nœud.
+
 ```bash
 kubectl apply -f argo/harbor-workflowtemplate.yaml
 argo submit --from workflowtemplate/onyxia-agent-bench-harbor -p agent=opencode -p seeds=5

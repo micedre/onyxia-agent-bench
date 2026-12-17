@@ -193,17 +193,17 @@ def _run_agent(tmp_path: Path, agent, *, secret_keys=(),
         try:
             await agent.setup(env)
             if dead_after_exec:     # comme un pod tue (OOM) : plus d'echange apres l'exec
-                real_exec, real_upload = env.exec, env.upload_file
+                real_exec = env.exec
 
                 async def exec_then_die(*a, **k):
                     res = await real_exec(*a, **k)
                     if "opencode run" in (a[0] if a else k.get("command", "")):
-                        env.upload_file = dead_upload
+                        env.upload_file = env.download_file = dead
                     return res
 
-                async def dead_upload(*a, **k):
+                async def dead(*a, **k):
                     raise RuntimeError("container not found (\"cell\")")
-                env.exec, env.upload_file = exec_then_die, real_upload
+                env.exec = exec_then_die
             try:
                 await agent.run("Ecris result.txt", env, context)
             except Exception as e:  # noqa: BLE001 - renvoyee au test
@@ -237,6 +237,7 @@ def test_local_run_renders_the_rung_globally(tmp_path, fake_opencode):
     assert seen["LAST"] == "Ecris result.txt" and seen["KEY"] == "cle-de-test"
     meta = json.loads((logs / AGENT_META).read_text())
     assert meta["config"] == "C4" and meta["outcome"] == "ok" and meta["exit_code"] == 0
+    assert meta["transcript_from_exec"] is False
     assert meta["layer_files"] == expected and meta["binary_version"] == "opencode v0.0-fake"
     assert "<instruction>" in meta["argv"] and "Ecris result.txt" not in meta["argv"]
     assert (logs / TRANSCRIPT).read_text() == SAMPLE
@@ -272,6 +273,22 @@ def test_killed_agent_keeps_its_classification_when_the_pod_is_gone(tmp_path, fa
     _, failure = _run_agent(tmp_path, agent, dead_after_exec=True)
     assert type(failure) is BenchAgentKilledError
     assert json.loads((logs / AGENT_META).read_text())["outcome"] == "BenchAgentKilledError"
+
+
+def test_killed_agent_keeps_the_transcript_streamed_by_exec(tmp_path, fake_opencode):
+    """Le fichier du transcript meurt avec le conteneur ; la copie diffusee par l'exec (`| tee`)
+    le remplace : on sait ce que l'agent faisait avant d'etre tue."""
+    _, set_behaviour = fake_opencode
+    set_behaviour(SAMPLE, 137)
+    logs = tmp_path / "logs"
+    agent = BenchOpenCode(logs_dir=logs, model_name=MODEL, bench_config="C0")
+    context, failure = _run_agent(tmp_path, agent, dead_after_exec=True)
+    assert type(failure) is BenchAgentKilledError
+    meta = json.loads((logs / AGENT_META).read_text())
+    assert meta["transcript_from_exec"] is True and meta["exit_code"] == 137
+    assert meta["assistant_turns"] == parse_output(SAMPLE).assistant_turns > 0
+    assert (logs / TRANSCRIPT).read_text() == SAMPLE
+    assert context.n_input_tokens and context.n_input_tokens > 0
 
 
 def test_missing_binary_fails_setup(tmp_path, monkeypatch):

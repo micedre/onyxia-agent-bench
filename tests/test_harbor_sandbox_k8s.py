@@ -265,7 +265,7 @@ def test_container_death_is_recorded_before_deletion(tmp_path):
     def pod(terminated):
         state = {"terminated": terminated} if terminated else {"running": {}}
         return _json.dumps({"spec": {"nodeName": "boss15"}, "status": {
-            "phase": "Failed" if terminated else "Running",
+            "phase": "Failed" if terminated else "Running", "qosClass": "Burstable",
             "containerStatuses": [{"name": "cell", "state": state}]}}).encode()
 
     async def fake_run(argv, **kw):
@@ -280,4 +280,5 @@ def test_container_death_is_recorded_before_deletion(tmp_path):
     asyncio.run(env._record_container_death())
     text = (tmp_path / "trial" / "k8s_failure__agent.txt").read_text()
     assert "reason=OOMKilled exitCode=137" in text and "node=boss15" in text
+    assert "qos=Burstable" in text
     assert calls[0][:4] == ["kubectl", "get", "pod", "pod-1"]

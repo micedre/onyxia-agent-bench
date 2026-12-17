@@ -57,6 +57,12 @@ spec:
       - name: trial_mem_limit
         value: "8Gi"
         description: "Plafond memoire par pod d'essai (4Gi en phase 6 : ~9 % de pods agents OOMKilled)."
+      - name: trial_cpu_request
+        value: "500m"
+        description: "CPU demande par pod d'essai. requests = limits (CPU ET memoire) : pod Guaranteed."
+      - name: trial_cpu_limit
+        value: "2"
+        description: "Plafond CPU par pod d'essai."
       - name: max_consecutive_failures
         value: "10"
         description: "Coupe-circuit : essais d'affilee perdus sans un token avant l'arret (0 = jamais)."
@@ -133,6 +139,8 @@ spec:
           - { name: MAX_FAILURES, value: "{{workflow.parameters.max_consecutive_failures}}" }
           - { name: TRIAL_MEM_REQUEST, value: "{{workflow.parameters.trial_mem_request}}" }
           - { name: TRIAL_MEM_LIMIT, value: "{{workflow.parameters.trial_mem_limit}}" }
+          - { name: TRIAL_CPU_REQUEST, value: "{{workflow.parameters.trial_cpu_request}}" }
+          - { name: TRIAL_CPU_LIMIT, value: "{{workflow.parameters.trial_cpu_limit}}" }
           - { name: EXPERIMENT, value: "{{workflow.parameters.experiment}}" }
           - { name: RUN_NAME, value: "{{workflow.parameters.run_name}}" }
           - { name: MLFLOW, value: "{{workflow.parameters.mlflow}}" }
@@ -156,6 +164,8 @@ spec:
           [[ "$MAX_FAILURES" =~ ^[0-9]+$ ]] || die "max_consecutive_failures '$MAX_FAILURES' : entier >= 0"
           [[ "$TRIAL_MEM_REQUEST" =~ ^[0-9]+(Mi|Gi)$ ]] || die "trial_mem_request '$TRIAL_MEM_REQUEST' : ex. 2Gi"
           [[ "$TRIAL_MEM_LIMIT" =~ ^[0-9]+(Mi|Gi)$ ]] || die "trial_mem_limit '$TRIAL_MEM_LIMIT' : ex. 8Gi"
+          [[ "$TRIAL_CPU_REQUEST" =~ ^([0-9]+m|[0-9]+(\.[0-9]+)?)$ ]] || die "trial_cpu_request '$TRIAL_CPU_REQUEST' : ex. 500m ou 2"
+          [[ "$TRIAL_CPU_LIMIT" =~ ^([0-9]+m|[0-9]+(\.[0-9]+)?)$ ]] || die "trial_cpu_limit '$TRIAL_CPU_LIMIT' : ex. 2"
           [[ "$CONFIGS" =~ ^C[0-4](,C[0-4])*$ ]] || die "configs '$CONFIGS' : liste de C0..C4"
           [[ -z "$TASKS" || "$TASKS" =~ ^[A-Za-z0-9_]+(,[A-Za-z0-9_]+)*$ ]] || die "tasks '$TASKS' : ids separes par des virgules"
           [[ "$REPO_URL" =~ ^https://[A-Za-z0-9._/-]+$ ]] || die "repo_url doit etre une URL https simple"
@@ -203,6 +213,7 @@ spec:
           args=(job --agent "$AGENT" --suite "$SUITE" --configs "$CONFIGS" --seeds "$SEEDS"
                 --workers "$WORKERS" --name "$RUN_NAME" --namespace "$NAMESPACE"
                 --mem-request "$TRIAL_MEM_REQUEST" --mem-limit "$TRIAL_MEM_LIMIT"
+                --cpu-request "$TRIAL_CPU_REQUEST" --cpu-limit "$TRIAL_CPU_LIMIT"
                 --jobs-dir /work/jobs --out /work/job-configs --ingest-dir "")
           if [ -n "$MODEL" ]; then args+=(--model "$MODEL"); fi
           if [ -n "$TASKS" ]; then args+=(--tasks "$TASKS"); fi
