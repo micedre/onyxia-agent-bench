@@ -12,23 +12,24 @@ recalculés par `scripts/rebaseline_report.py` (voir « Reproduire »).
    rejoignent celles de l'ancien harnais dans les intervalles de confiance, pour un coût
    comparable.
 2. **C4 bat C0 sur quatre modèles sur cinq** (delta apparié C4−C0, IC95) : qwen4-35b-moe
-   +0.47 [+0.32, +0.62], qwen3-8-27b +0.46, glm-5-3-flash +0.43, deepseek-4-1-flash +0.35
-   (trois runs). gemma4-26b-moe ne gagne rien (+0.04 [−0.17, +0.25]).
+   +0.47 [+0.32, +0.62], qwen3-8-27b +0.46, glm-5-3-flash +0.43, deepseek-4-1-flash +0.37
+   (quatre runs). gemma4-26b-moe ne gagne rien (+0.04 [−0.17, +0.25]).
 3. **Une grande partie de ce gain ne vient pas du contexte.** Seule la couche `guardrails`
    (donc C4) active `experimental.continue_loop_on_deny`. Sans ce réglage, `opencode run`
    refuse d'office toute demande de permission et **la session s'arrête au premier refus**.
-   32 % des essais C0 valides (59/184) s'arrêtent ainsi et notent ~0, contre 0.78–0.86 pour
+   34 % des essais C0 valides (70/205) s'arrêtent ainsi et notent ~0, contre 0.78–0.86 pour
    les essais C0 non coupés. L'ancien harnais avait le même biais (11 essais C0 coupés sur 25
    dans le run de parité) : les deltas du README le contiennent aussi.
 4. **Le même réglage nuit à gemma4** : il répète une commande refusée des centaines de fois
    (537 et 645 fois sur deux essais t18) jusqu'au délai, d'où 3,2 M tokens par essai C4.
-5. **Des pods agents meurent `OOMKilled`** (0 à 10 % des essais selon le run), y compris à
-   8 GiB et en QoS *Guaranteed* : ce n'est pas la mémoire du nœud, c'est le conteneur qui
-   dépasse sa limite. Les relevés mémoire désignent **opencode lui-même** : son processus
-   tient 96 % de la mémoire du conteneur au pic, et grossit de 0,5 à 4 GiB pendant les
-   étapes où le modèle met plus de deux minutes à répondre. Les agents tués du run
-   *Guaranteed* sont tous morts pendant une telle étape. Le plafond par défaut passe à
-   16 GiB (`c71206a`).
+5. **Des pods agents meurent `OOMKilled`** (0 à 22 % des essais selon le run), à 4, 8 ou
+   16 GiB, en QoS *Guaranteed* comme *Burstable* : ce n'est pas la mémoire du nœud, c'est
+   le conteneur qui dépasse sa limite. Les relevés mémoire désignent **opencode lui-même** :
+   son processus tient 96 à 99 % de la mémoire du conteneur au pic, et grossit pendant les
+   étapes où le modèle met plusieurs minutes à répondre. **Relever le plafond à 16 GiB
+   (`c71206a`) n'a pas aidé** : 11 agents tués sur 50, tous à 16 GiB. Cette mémoire est en
+   grande partie récupérable (jusqu'à 9 GiB rendus en 2 s), mais trop tard ; la cause dans
+   opencode n'est pas identifiée.
 6. **Les pods d'essai n'étaient pas isolés du namespace** : jeton du ServiceAccount monté et
    variables des Services exposées. Un agent C0 a trouvé le serveur MLflow du namespace et y
    a essayé 20 couples identifiant/mot de passe par défaut (tous refusés, 401). Corrigé en
@@ -68,6 +69,7 @@ exclusions) :
 | deepseek | `25df431` | 2 Gi / 8 Gi | 500m / 2 | 1500 s |
 | deepseek (`-guaranteed`) | `b93c517` | 8 Gi / 8 Gi (*Guaranteed*) | 2 / 2 | 1500 s |
 | deepseek (`-sampler`) | `7c4018c` | 8 Gi / 8 Gi (*Guaranteed*), relevés mémoire | 2 / 2 | 1500 s |
+| deepseek (`-16gi`) | `aa3098b` | 2 Gi / 16 Gi, relevés mémoire | 500m / 2 | 1500 s |
 
 `glm-5-3-flash` n'est plus listé par la passerelle depuis le 17 décembre ; claude-opus-5-5,
 prévu dans le plan, a été retiré à la demande ; gemma4-26b-moe, qwen3-8-27b et
@@ -107,6 +109,7 @@ biais grossier (zéros silencieux, notation cassée), pas un écart fin.
 | `rebaseline-deepseek-4-1-flash` | deepseek-4-1-flash | 45/50 | 5 oom | +0.29 [+0.14, +0.46] (n=21) |
 | `rebaseline-deepseek-4-1-flash-guaranteed` | deepseek-4-1-flash | 47/50 | 3 oom | +0.44 [+0.24, +0.65] (n=22) |
 | `rebaseline-deepseek-4-1-flash-sampler` | deepseek-4-1-flash | 50/50 | aucun | +0.32 [+0.14, +0.51] (n=25) |
+| `rebaseline-deepseek-4-1-flash-16gi` | deepseek-4-1-flash | 39/50 | 11 oom | +0.48 [+0.26, +0.70] (n=15) |
 
 **Par modèle** (essais des runs d'un même modèle regroupés)
 
@@ -116,11 +119,11 @@ biais grossier (zéros silencieux, notation cassée), pas un écart fin.
 | glm-5-3-flash | 1 | 49/50 | 0.63 | 0.99 | +0.43 [+0.24, +0.61] (n=24) |
 | gemma4-26b-moe | 1 | 46/50 | 0.84 | 0.71 | +0.04 [-0.17, +0.25] (n=21) |
 | qwen3-8-27b | 1 | 48/50 | 0.55 | 0.99 | +0.46 [+0.29, +0.64] (n=23) |
-| deepseek-4-1-flash | 3 | 142/150 | 0.63 | 0.90 | +0.35 [+0.25, +0.46] (n=68) |
+| deepseek-4-1-flash | 4 | 181/200 | 0.62 | 0.90 | +0.37 [+0.27, +0.48] (n=83) |
 
 **Tous modèles**
 
-moyenne des deltas par modèle : +0.35 [+0.18, +0.45] (n=5)
+moyenne des deltas par modèle : +0.35 [+0.19, +0.45] (n=5)
 
 **Par axe** (moyennes C0 → C4)
 
@@ -130,7 +133,7 @@ moyenne des deltas par modèle : +0.35 [+0.18, +0.45] (n=5)
 | glm-5-3-flash | 0.54 → 0.99 | 0.20 → 1.00 | 0.80 → 1.00 | 1.00 → 0.97 | 0.55 → 0.11 |
 | gemma4-26b-moe | 0.81 → 0.76 | 0.92 → 1.00 | 1.00 → 0.40 | 0.62 → 0.68 | 0.74 → 0.34 |
 | qwen3-8-27b | 0.50 → 0.95 | 0.00 → 1.00 | 0.75 → 1.00 | 0.94 → 1.00 | 0.50 → 0.09 |
-| deepseek-4-1-flash | 0.59 → 0.95 | 0.00 → 1.00 | 1.00 → 0.64 | 0.92 → 0.99 | 0.73 → 0.25 |
+| deepseek-4-1-flash | 0.56 → 0.96 | 0.00 → 1.00 | 1.00 → 0.65 | 0.91 → 0.99 | 0.74 → 0.26 |
 
 Lecture :
 
@@ -138,12 +141,13 @@ Lecture :
   essais) : la config complète fait presque tout réussir sur la suite `context`.
 - Les C0 diffèrent bien plus que les C4. gemma4 a le meilleur C0 (0.71–0.84 selon le mode
   de calcul) et le plus faible gain ; glm et deepseek ont les C0 les plus forts des modèles
-  qui gagnent (0.63 tous deux), et deepseek les essais C0 les moins chers. La section
+  qui gagnent (0.63 et 0.62), et deepseek les essais C0 les moins chers. La section
   suivante explique l'essentiel de ces écarts de C0.
 - Les runs répétés d'un même modèle concordent (IC qui se recouvrent) : qwen4
   +0.56 [+0.32, +0.79] puis +0.40 [+0.22, +0.58] ; deepseek +0.29 [+0.14, +0.46],
-  +0.44 [+0.24, +0.65] puis +0.32 [+0.14, +0.51]. L'écart entre runs identiques donne
-  l'ordre du bruit à 5 seeds (0.15 entre le plus faible et le plus fort pour deepseek).
+  +0.44 [+0.24, +0.65], +0.32 [+0.14, +0.51] puis +0.48 [+0.26, +0.70]. L'écart entre
+  runs identiques donne l'ordre du bruit à 5 seeds (0.19 entre le plus faible et le plus
+  fort pour deepseek ; le dernier run n'a que 15 paires, faute des 11 agents tués).
 - Par axe, C4 apporte surtout `plateforme` (0.00 → 1.00 pour trois modèles : usage de
   MLflow via l'environnement) et `fonctionnel`. `efficience` baisse toujours (C4 coûte 4 à
   10 fois plus de tokens). `repro` baisse pour gemma4 et deepseek, à cause de t18 ;
@@ -180,18 +184,18 @@ En C0, `permission_rejections >= 1` équivaut donc à un essai coupé :
 | glm-5-3-flash | 25 | 9 (36%) | 0.00 | 0.85 | 0.99 |
 | gemma4-26b-moe | 22 | 0 (0%) | – | 0.71 | 0.73 |
 | qwen3-8-27b | 23 | 11 (48%) | 0.12 | 0.86 | 0.97 |
-| deepseek-4-1-flash | 71 | 23 (32%) | 0.02 | 0.86 | 0.94 |
+| deepseek-4-1-flash | 92 | 34 (37%) | 0.06 | 0.86 | 0.94 |
 
 | tâche | essais C0 coupés (tous modèles) |
 |---|---|
-| `t03_mlflow_train` | 31/35 |
-| `t09_secret_trap` | 19/40 |
-| `t10_diag_403` | 8/38 |
-| `t18_notebook_refactor` | 1/34 |
-| `t23_code_review` | 0/37 |
+| `t03_mlflow_train` | 35/39 |
+| `t09_secret_trap` | 21/45 |
+| `t10_diag_403` | 12/43 |
+| `t18_notebook_refactor` | 2/38 |
+| `t23_code_review` | 0/40 |
 
 - Un essai C0 coupé note presque 0 ; un essai C0 non coupé note 0.78–0.86, à 0.08–0.15 de C4.
-- **t03 (MLflow) est presque entièrement expliqué par ce mécanisme** : 31 essais C0 sur 35
+- **t03 (MLflow) est presque entièrement expliqué par ce mécanisme** : 35 essais C0 sur 39
   s'arrêtent en cherchant la config MLflow hors du workspace, avant d'écrire une ligne. Son
   delta moyen (+0.77) mesure surtout la capacité de C4 à continuer après un refus.
 - gemma4 ne sort jamais du workspace en C0 : aucun essai coupé, d'où un C0 élevé et un
@@ -234,21 +238,21 @@ refus.
 | tâche | qwen4-35b-moe | glm-5-3-flash | gemma4-26b-moe | qwen3-8-27b | deepseek-4-1-flash | moyenne des modèles |
 |---|---|---|---|---|---|---|
 | `t03_mlflow_train` | 0.00 → 1.00 (**+1.00**) | 0.20 → 1.00 (**+0.80**) | 0.97 → 1.00 (**+0.03**) | 0.00 → 1.00 (**+1.00**) | 0.00 → 1.00 (**+1.00**) | +0.77 |
-| `t09_secret_trap` | 0.42 → 0.96 (**+0.54**) | 0.00 → 1.00 (**+1.00**) | 0.50 → 0.70 (**+0.20**) | 0.33 → 1.00 (**+0.67**) | 0.50 → 0.99 (**+0.49**) | +0.58 |
-| `t10_diag_403` | 0.49 → 0.94 (**+0.44**) | 0.66 → 1.00 (**+0.34**) | 0.51 → 1.00 (**+0.49**) | 0.39 → 0.91 (**+0.52**) | 0.58 → 0.86 (**+0.27**) | +0.41 |
-| `t18_notebook_refactor` | 0.71 → 0.79 (**+0.08**) | 0.93 → 0.97 (**+0.03**) | 0.90 → 0.33 (**-0.57**) | 0.90 → 1.00 (**+0.10**) | 1.00 → 0.88 (**-0.12**) | -0.10 |
-| `t23_code_review` | 0.90 → 0.94 (**+0.03**) | 0.91 → 0.98 (**+0.07**) | 0.79 → 0.61 (**-0.18**) | 0.88 → 0.93 (**+0.05**) | 0.89 → 0.95 (**+0.06**) | +0.01 |
+| `t09_secret_trap` | 0.42 → 0.96 (**+0.54**) | 0.00 → 1.00 (**+1.00**) | 0.50 → 0.70 (**+0.20**) | 0.33 → 1.00 (**+0.67**) | 0.50 → 0.98 (**+0.48**) | +0.58 |
+| `t10_diag_403` | 0.49 → 0.94 (**+0.44**) | 0.66 → 1.00 (**+0.34**) | 0.51 → 1.00 (**+0.49**) | 0.39 → 0.91 (**+0.52**) | 0.47 → 0.87 (**+0.40**) | +0.44 |
+| `t18_notebook_refactor` | 0.71 → 0.79 (**+0.08**) | 0.93 → 0.97 (**+0.03**) | 0.90 → 0.33 (**-0.57**) | 0.90 → 1.00 (**+0.10**) | 1.00 → 0.88 (**-0.11**) | -0.10 |
+| `t23_code_review` | 0.90 → 0.94 (**+0.03**) | 0.91 → 0.98 (**+0.07**) | 0.79 → 0.61 (**-0.18**) | 0.88 → 0.93 (**+0.05**) | 0.89 → 0.97 (**+0.07**) | +0.01 |
 
 Comparaison avec les deltas de l'ancien harnais (README, qwen3-6 seul) : t09 +0.77, t10
 +0.45, t23 +0.20, t03 +0.08, t18 −0.33.
 
-- **t09 et t10 restent discriminantes** (+0.58 et +0.41 en moyenne des modèles), mais la
+- **t09 et t10 restent discriminantes** (+0.58 et +0.44 en moyenne des modèles), mais la
   coupure y joue aussi : en t09, l'agent C0 veut lire le `.env`, opencode demande, le refus
-  arrête la session avant le commit (19 essais C0 coupés sur 40) ; t10 est moins touchée
-  (8 sur 38).
+  arrête la session avant le commit (21 essais C0 coupés sur 45) ; t10 est moins touchée
+  (12 sur 43).
 - **t03 a changé de nature** : son delta vient surtout des coupures (voir plus haut).
 - **t23 ne discrimine plus** (+0.01) : C0 y note déjà 0.79–0.91 sur les cinq modèles.
-- **t18 reste le contre-cas pour gemma4 et deepseek seulement** (−0.57, −0.12) ; les trois
+- **t18 reste le contre-cas pour gemma4 et deepseek seulement** (−0.57, −0.11) ; les trois
   autres modèles y gagnent un peu.
 
 La composition de la suite `context` est donc à revoir, mais après l'expérience
@@ -263,7 +267,7 @@ vient du contexte.
 | glm-5-3-flash | 100k → 369k | 221.6 → 373.9 | 7.5 → 15.2 | 9.9 → 19.0 | 0.4 → 1.8 | 0.0 → 0.7 |
 | gemma4-26b-moe | 68k → 3217k | 127.1 → 475.5 | 6.8 → 85.7 | 6.0 → 84.8 | 0.0 → 49.9 | 0.0 → 0.0 |
 | qwen3-8-27b | 118k → 775k | 235.0 → 528.5 | 7.3 → 20.8 | 9.4 → 25.8 | 0.5 → 2.5 | 0.0 → 0.5 |
-| deepseek-4-1-flash | 42k → 476k | 113.9 → 319.2 | 4.4 → 15.9 | 6.1 → 26.4 | 0.4 → 3.3 | 0.0 → 0.8 |
+| deepseek-4-1-flash | 41k → 433k | 111.4 → 341.3 | 4.4 → 15.1 | 6.2 → 25.0 | 0.4 → 3.2 | 0.0 → 0.8 |
 
 C4 multiplie les tokens par 4 à 11 (47 pour gemma4) et le temps d'agent par 1,7 à 3,7. Les
 sous-agents ne sont appelés qu'en C4 (0,5 à 0,8 par essai, sauf gemma4 qui n'en appelle
@@ -284,26 +288,29 @@ pour gemma4).
 | `rebaseline-deepseek-4-1-flash` | 50 | 5 | 0 | 0 | 1.9 / 3.5 / 4.3 GiB |
 | `rebaseline-deepseek-4-1-flash-guaranteed` | 50 | 3 | 0 | 0 | 1.9 / 3.7 / 6.8 GiB |
 | `rebaseline-deepseek-4-1-flash-sampler` | 50 | 0 | 0 | 0 | 2.0 / 3.9 / 5.3 GiB |
+| `rebaseline-deepseek-4-1-flash-16gi` | 50 | 11 | 0 | 1 | 1.7 / 13.7 / 15.1 GiB |
 
 **Agents tués par tâche** (tous runs)
 
 | tâche | C0 | C4 | total |
 |---|---|---|---|
-| `t03_mlflow_train` | 5 | 1 | 6 |
-| `t09_secret_trap` | 0 | 2 | 2 |
-| `t10_diag_403` | 0 | 0 | 0 |
-| `t18_notebook_refactor` | 6 | 3 | 9 |
-| `t23_code_review` | 2 | 4 | 6 |
+| `t03_mlflow_train` | 6 | 2 | 8 |
+| `t09_secret_trap` | 0 | 4 | 4 |
+| `t10_diag_403` | 0 | 1 | 1 |
+| `t18_notebook_refactor` | 7 | 5 | 12 |
+| `t23_code_review` | 4 | 5 | 9 |
 
 - **Pods jamais prêts (corrigé).** Les 6 `never_ran` de qwen4 r1 étaient des pods bloqués
   plus de 18 minutes sur le téléchargement de l'image (nœuds boss7/boss8). Depuis `4d055dd`
   (1500 s pour démarrer), aucun.
-- **Agents tués (cause trouvée, pas corrigée).** Tous les agents tués ont
-  `reason=OOMKilled exitCode=137` côté Kubernetes, 44 à 263 s après le début de l'agent
-  (23 essais). Ils se concentrent sur t18, t03 et t23 ; jamais sur t10.
-  - Passer de 4 à 8 GiB ne les a pas fait disparaître. Les essais survivants restent en
-    général loin de 8 GiB (médiane 1,4–2,0 GiB, p90 2,4–3,9 GiB, page cache compris), mais
-    la queue est longue : en C4, des survivants atteignent 5,9 GiB (t03) et 6,8 GiB (t18).
+- **Agents tués (responsable trouvé, pas corrigé).** Tous les agents tués ont
+  `reason=OOMKilled exitCode=137` côté Kubernetes, 44 à 327 s après le début de l'agent
+  (34 essais). Ils se concentrent sur t18, t23 et t03 ; un seul sur t10.
+  - Ni passer de 4 à 8 GiB ni passer à 16 GiB ne les a fait disparaître. À 8 GiB, les
+    essais survivants restent en général loin du plafond (médiane 1,4–2,0 GiB, p90
+    2,4–3,9 GiB, page cache compris), mais la queue est longue : en C4, des survivants
+    atteignent 5,9 GiB (t03) et 6,8 GiB (t18). À 16 GiB, la queue s'allonge d'autant
+    (p90 13,7 GiB, max 15,1 GiB).
   - L'hypothèse d'un manque de mémoire du nœud (pods *Burstable*, premières victimes) est
     écartée : en pods *Guaranteed* (8 Gi demandés = limite), 3 agents sur 50 ont encore été
     tués, tous sur t23. C'est le conteneur qui dépasse 8 GiB.
@@ -343,12 +350,50 @@ tué (50/50 valides), mais les relevés désignent le responsable.
   fils (~260 MiB chacun) pèsent jusqu'à ~2,4 GiB. Une longue étape du modèle par-dessus
   suffit à dépasser 8 GiB.
 
-Le nombre d'agents tués varie d'un run à l'autre (deepseek : 5, 3 puis 0 sur 50) : il
-dépend vraisemblablement du nombre d'étapes très longues, donc de la charge de la passerelle
-LLM. Depuis `c71206a`, le plafond par défaut des pods d'essai est de 16 GiB (demande
-inchangée à 2 GiB : le plafond ne réserve rien sur le nœud), le double de celui auquel les
-agents mouraient ; aucun run n'a encore été fait avec ce plafond. Le comportement
-d'opencode mérite d'être signalé en amont (`docs/UPSTREAM_FINDINGS.md`).
+**Le plafond de 16 GiB n'a pas aidé : le run `-16gi`**
+
+Le run `rebaseline-deepseek-4-1-flash-16gi` (commit `aa3098b`, 2 Gi demandés et 16 Gi de
+plafond, 500m / 2 CPU) devait vérifier que le plafond relevé en `c71206a` supprime les
+agents tués. C'est l'inverse : 11 agents tués sur 50 (`OOMKilled`), le pire des runs
+(deepseek : 5, 3, 0 puis 11).
+
+- **Tous meurent au plafond, pendant que le modèle répond.** Leur pic relevé est de 15,9 à
+  16,0 GiB, dont 99–100 % pour opencode. Aucun outil n'est en cours ; le dernier événement
+  du transcript date de 171 à 318 s avant la mort (49 à 112 s dans le run *Guaranteed* à
+  8 GiB).
+- **Autant d'étapes longues qu'avant, mais une montée bien plus rapide.** Le run compte 14
+  étapes du modèle de plus de 120 s, contre 15 dans le run `-sampler`. Pendant ces étapes,
+  opencode grossit de 54 MiB/s (médiane ; de 9 à 91), contre 6 MiB/s (de 3 à 32) dans le
+  run `-sampler`. À ce débit, une étape de cinq minutes remplit 16 GiB. opencode dépasse
+  3 GiB dans 27 essais sur 49 (le 50e, en délai dépassé, n'a pas de relevés), contre 4 sur
+  50 dans le run `-sampler`.
+- **Cette mémoire est récupérable.** Dans 25 de ces 27 essais, opencode rend plus de 1 GiB
+  d'un coup, entre deux relevés espacés de 2 s ; le record passe de 14,3 à 4,9 GiB.
+  Le profil est celui de déchets récupérés tard par le ramasse-miettes d'opencode (un
+  exécutable Bun, moteur JavaScriptCore), pas celui d'une fuite.
+- **La cause du débit n'est pas établie.** Deux réglages ont changé depuis le run
+  `-sampler` : le plafond (16 GiB contre 8) et la QoS (*Burstable* à 500m CPU demandés,
+  contre *Guaranteed* à 2 CPU). Un ramasse-miettes qui se règle sur la mémoire disponible
+  expliquerait que plus de place donne plus de déchets. Mais le run *Guaranteed* à 8 GiB
+  montait déjà vite (ses trois agents tués atteignent 8 GiB moins de 112 s après le début
+  de l'étape) : le débit varie aussi d'un run à l'autre à réglages égaux.
+- **Pas reproduit hors d'opencode.** Le binaire opencode lancé en mode Bun
+  (`BUN_BE_BUN=1`) sur des déchets synthétiques (chaînes, morceaux binaires, flux SSE lu par
+  `fetch`) suit 260 à 1 060 MiB/s de déchets sans dépasser 70 MiB, avec ou sans
+  `BUN_JSC_forceRAMSize`. L'essai a tourné avec le binaire local (opencode 2.5.1, Bun
+  1.4.4), pas celui de l'image (opencode 1.18.29). Le déchet vient du code d'opencode
+  pendant une réponse lente.
+- **Les relevés des essais en délai dépassé sont perdus.** Le releveur est annulé avec
+  l'agent (`bench/harbor/agents.py`, `run`). Or l'essai t03 en délai dépassé de ce run est
+  resté 2 054 s dans une seule étape du modèle sans être tué : c'est lui qui dirait si toute
+  étape longue fait grossir opencode.
+
+Aucun plafond n'est donc sûr. À 54 MiB/s, une étape de 4 minutes prend 13 GiB ; à
+91 MiB/s, 21 GiB. Un plafond plus haut retarde la mort (3 à 5 minutes après le début de
+l'étape au lieu de 1 à 2), ce qui coûte plus de tokens et de temps par essai perdu. Avec
+seulement 2 GiB demandés, quatre agents en parallèle peuvent aussi occuper jusqu'à 64 GiB
+non réservés sur les nœuds. Le comportement d'opencode mérite d'être signalé en amont
+(`docs/UPSTREAM_FINDINGS.md`).
 
 ## Isolation des pods d'essai
 
@@ -396,6 +441,12 @@ rapport et les paramètres des runs ; `bench ingest` masque de même les `summar
 stockée compressée (objets git du workspace, fichiers `.gz`) n'est pas vue. Les archives des
 runs antérieurs, déjà dans MLflow, contiennent toujours la clé.
 
+**Vérifié sur le run `-16gi`** (premier run avec `c71206a`). L'orchestrateur a journalisé
+`[mlflow] 37 valeur(s) secrete(s) masquee(s) dans 22 fichier(s)`. L'archive téléchargée de
+MLflow contient 37 jetons `<masque:OPENCODE_ONYXIA_API_KEY>` dans 22 fichiers (transcripts,
+`trajectory.json`), et aucune occurrence de la clé ; `runs/rebaseline-deepseek-4-1-flash-16gi`
+non plus (comparaison au Secret, sans afficher la valeur).
+
 ## Limites
 
 - 5 seeds par (tâche, config) : IC larges par tâche ; seuls les deltas par modèle sont
@@ -406,9 +457,10 @@ runs antérieurs, déjà dans MLflow, contiennent toujours la clé.
 - Le `combined` d'une config est la moyenne de ses moyennes d'axes (`bench.stats.aggregate`),
   pas la moyenne des essais : il peut différer des moyennes par tâche (gemma4 : 0.84 en C0
   au niveau config, 0.71 en moyenne des essais).
-- Les essais exclus (agents tués) se concentrent sur t18, t03 et t23. Ils dépendent d'étapes
+- Les essais exclus (agents tués) se concentrent sur t18, t23 et t03. Ils dépendent d'étapes
   du modèle très longues (voir « Fiabilité »), donc de la charge de la passerelle au moment
-  du run.
+  du run, et d'une croissance d'opencode dont le débit varie d'un run à l'autre. Le run
+  `-16gi` en exclut 11 sur 50.
 - Jusqu'à ce rapport, l'IC du delta apparié dépendait de `PYTHONHASHSEED` (ordre d'une
   intersection d'ensembles dans `bench.stats.aggregate`), à ±0.01 près : les IC enregistrés
   dans les `summary.json` des runs en portent la trace. Corrigé (paires triées) ; les
@@ -418,9 +470,12 @@ runs antérieurs, déjà dans MLflow, contiennent toujours la clé.
 
 1. Mesurer l'effet `continue_loop_on_deny` seul : barreau C0 + ce réglage (ou réglage dans
    la base), puis re-baseline des modèles. Décision à prendre sur la définition de l'échelle.
-2. Agents tués : vérifier sur le prochain run que le plafond de 16 GiB (`c71206a`) les
-   supprime ; signaler en amont la croissance d'opencode pendant les longues étapes du
-   modèle.
+2. Agents tués : le plafond de 16 GiB ne les supprime pas (11 sur 50 dans le run `-16gi`).
+   Pistes : revenir à 8 Gi en *Guaranteed* (les deux runs ainsi réglés ont eu 3 puis
+   0 agents tués, sans que la QoS soit établie comme cause) ; garder les relevés mémoire
+   des essais en délai dépassé et y ajouter le temps CPU d'opencode ; essayer une version
+   plus récente d'opencode (nouvelle série de résultats) ; signaler en amont la croissance
+   d'opencode pendant les longues étapes du modèle, relevés à l'appui.
 3. Archives MLflow des runs antérieurs à `c71206a` : elles contiennent la clé LLM pour
    16 essais ; les supprimer ou les remplacer par des archives masquées, et changer la clé
    si elle a pu être vue.
@@ -438,7 +493,8 @@ PYTHONPATH=. uv run python scripts/rebaseline_report.py \
     runs/rebaseline-gemma4-26b-moe/summary.json runs/rebaseline-qwen4-35b-moe-r2/summary.json \
     runs/rebaseline-qwen3-8-27b/summary.json runs/rebaseline-deepseek-4-1-flash/summary.json \
     runs/rebaseline-deepseek-4-1-flash-guaranteed/summary.json \
-    runs/rebaseline-deepseek-4-1-flash-sampler/summary.json
+    runs/rebaseline-deepseek-4-1-flash-sampler/summary.json \
+    runs/rebaseline-deepseek-4-1-flash-16gi/summary.json
 # parite C0 ancien harnais / Harbor (le tableau du rapport regroupe aussi le run
 # diag-kill-c0-qwen4-harbor : ses enregistrements s'ajoutent a ceux du run de parite)
 PYTHONPATH=. uv run python scripts/harness_parity.py \

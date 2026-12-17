@@ -793,7 +793,7 @@ Proposed, not done (user decisions):
   - The verifier pod gets the same resources, but it starts only after the agent pod is
     deleted.
   - The namespace has no LimitRange, and its quota doesn't cap memory.
-  - Not yet validated by a run.
+  - Tested by the `-16gi` run (step 6): it does not stop the kills.
 - **Masking.** New `bench/harbor/redact.py`. `Redactor.from_env()` replaces the values of
   `SECRET_VALUE_KEYS` found in the process env with `<masque:NOM>`:
   - which keys: the agent API keys and tokens, MLflow password/token, AWS secret/session.
@@ -810,3 +810,39 @@ Proposed, not done (user decisions):
     `tests/test_harbor_ingest.py`. Both are mutation-checked: no secrets, and no chunk
     overlap.
 - Still open: the archives of earlier runs already in MLflow contain the key (16 trials).
+
+#### 2026-12-17 — Phase 6, step 6: the 16Gi run (limit does not help, masking works)
+`rebaseline-deepseek-4-1-flash-16gi`: `aa3098b`, 2Gi request / 16Gi limit (Burstable),
+500m/2 CPU. 39/50 valid: **11 agents OOMKilled**, the worst run so far (deepseek: 5, 3, 0,
+then 11). Delta +0.48 [+0.26, +0.70] (n=15). Pooled deepseek over four runs: +0.37
+[+0.27, +0.48] (n=83). Report updated; scripts in the session scratchpad (`ana/phases.py`,
+`ana/drops.py`, `ana/longsteps.py`).
+- **All 11 died at the limit, while the model was answering.** Peak 15.9–16.0 GiB,
+  opencode 99–100 % of it, no tool running, 171–318 s after the last transcript event.
+- **Same number of long steps, much faster growth.** There were 14 model steps of 120 s
+  or more (15 in `-sampler`). During steps of 60 s or more, opencode grew at 54 MiB/s
+  (median, range 9–91), against 6 MiB/s (3–32) in `-sampler`. opencode went above 3 GiB in
+  27 of 49 trials, against 4 of 50.
+- **It is late garbage, not a leak.** In 25 of those 27 trials, opencode released more than
+  1 GiB between two 2-s samples; the record is 14.3 → 4.9 GiB.
+- **The cause of the growth rate is not established.**
+  - Two settings changed against `-sampler`: the limit, and QoS (Burstable at 500m request
+    vs Guaranteed at 2 CPU).
+  - A GC that sizes its heap on the cgroup limit would fit the evidence.
+  - But the Guaranteed 8Gi run already grew fast: its 3 kills reached 8 GiB less than
+    112 s into a step.
+  - A local Bun test reproduced nothing: the opencode binary run with `BUN_BE_BUN=1` on
+    synthetic garbage (strings, binary chunks, SSE over `fetch`) peaked under 70 MiB,
+    with or without `BUN_JSC_forceRAMSize`. That binary was local opencode 2.5.1 on Bun
+    1.4.4, not the image's 1.18.29.
+- **Gap:** on agent timeout the sampler task is cancelled and its readings are lost
+  (`agents.py`, `run`). The one t03 timeout spent 2,054 s in a single model step without
+  being killed, which is the data point that's missing.
+- **Masking verified.** The orchestrator logged `37 valeur(s) secrete(s) masquee(s) dans 22
+  fichier(s)`. The archive has 37 mask tokens and no raw key, and so does the committed
+  summary; both were compared to the Secret without printing it.
+- Proposed, not done (user decisions):
+  - go back to 8Gi Guaranteed, or keep 16Gi;
+  - make the memory readings survive timeouts and add opencode CPU time;
+  - try a newer opencode, which starts a new results series;
+  - report the growth upstream.
