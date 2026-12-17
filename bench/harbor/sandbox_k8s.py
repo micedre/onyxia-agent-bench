@@ -108,12 +108,15 @@ class OnyxiaK8sOptions(EnvironmentOptions):
         default=4 * 3600, description="Duree de vie max du pod (sleep + activeDeadlineSeconds).")
     # Memoire : 1Gi/4Gi comme l'ancien harnais jusqu'a la phase 6, ou ~9 % des pods agents ont
     # ete tues (OOMKilled) contre ~0,1 % historiquement, pics des survivants jusqu'a 3,3 Gi.
-    # 2Gi demandes (pic median observe ~1,8 Gi : placement sur un noeud qui les a) et 8Gi de
-    # plafond.
+    # 2Gi demandes (pic median observe ~1,8 Gi : placement sur un noeud qui les a). Plafond
+    # 16Gi : a 8Gi, 2 a 10 % des agents restaient tues, opencode grossissant de 0,5 a 4 Gi
+    # pendant les longues etapes du modele (docs/harbor-rebaseline-report.md, « Fiabilite »).
+    # Le plafond ne reserve rien sur le noeud tant que requests < limits ; le pod verifier,
+    # qui a les memes ressources, ne demarre qu'apres la suppression du pod agent.
     cpu_request: str = "500m"
     mem_request: str = "2Gi"
     cpu_limit: str = "2"
-    mem_limit: str = "8Gi"
+    mem_limit: str = "16Gi"
 
 
 def detect_namespace(explicit: str | None) -> str | None:

@@ -90,7 +90,7 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     pj.add_argument("--cpu-request", default="500m")
     pj.add_argument("--mem-request", default="2Gi")
     pj.add_argument("--cpu-limit", default="2")
-    pj.add_argument("--mem-limit", default="8Gi")
+    pj.add_argument("--mem-limit", default="16Gi")
     pj.add_argument("--name", default=None, help="nom du job (et run_id k8s) ; unique")
     pj.add_argument("--tasks-dir", default=str(REPO / "tasks"))
     pj.add_argument("--jobs-dir", default=str(REPO / "jobs"))

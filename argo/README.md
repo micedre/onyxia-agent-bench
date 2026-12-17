@@ -32,10 +32,16 @@ Chaque essai = un pod **agent** (seul à recevoir les clés de l'agent) puis un 
 (aucun Secret) qui note le workspace collecté. Le nettoyage de fin de workflow supprime les Jobs
 et le Secret de la campagne entière (label `bench/campaign`), jamais ceux d'une autre campagne.
 
-Ressources des pods d'essai : `trial_mem_request`/`trial_mem_limit` (2Gi/8Gi) et
-`trial_cpu_request`/`trial_cpu_limit` (500m/2). Avec requests = limits pour la mémoire ET le CPU,
-le pod est *Guaranteed* : il n'est plus la première victime d'un manque de mémoire du nœud (cf.
-`docs/harbor-rewrite-plan.md`, phase 6). Ce réglage réserve toute la limite sur le nœud.
+Ressources des pods d'essai : `trial_mem_request`/`trial_mem_limit` (2Gi/16Gi) et
+`trial_cpu_request`/`trial_cpu_limit` (500m/2). Le plafond de 16Gi vient des agents tués à 8Gi :
+opencode grossit de 0,5 à 4 GiB pendant les longues étapes du modèle (cf.
+`docs/harbor-rebaseline-report.md`, « Fiabilité »). Avec requests = limits pour la mémoire ET le
+CPU, le pod est *Guaranteed* : il n'est plus la première victime d'un manque de mémoire du nœud
+(cf. `docs/harbor-rewrite-plan.md`, phase 6). Ce réglage réserve toute la limite sur le nœud.
+
+Les fichiers envoyés à MLflow (archive du job, `summary.json`, `report.md`, paramètres) ont les
+valeurs secrètes du Secret masquées (`<masque:NOM>`, `bench/harbor/redact.py`) : un agent qui
+affiche son environnement y écrit sa clé LLM.
 
 ```bash
 kubectl apply -f argo/harbor-workflowtemplate.yaml

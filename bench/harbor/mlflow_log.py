@@ -7,16 +7,17 @@ plus une archive du dossier du job sur le parent - le pod Argo est ephemere, le 
 d'autre copie durable.
 
 S'execute la ou sont les identifiants MLflow (pod Argo, poste de travail), jamais dans un pod de
-cellule.
+cellule. Tout ce qui part (parametres, resume, rapport, archive) passe d'abord par
+bench/harbor/redact.py : les valeurs secretes de l'environnement y sont masquees.
 """
 from __future__ import annotations
 
 import os
-import tarfile
 import tempfile
 import time
 from pathlib import Path
 
+from bench.harbor.redact import Redactor
 from bench.schema import VALID_STATUSES
 
 PARAM_MAX = 500
@@ -29,10 +30,6 @@ RECORD_METRICS = ("tokens_total", "tokens_in", "tokens_out", "tokens_reasoning",
 def tracking_uri(repo_root: Path) -> str:
     # MLflow 3 n'a plus de file store : SQLite en local, le serveur de la plateforme en prod.
     return os.environ.get("MLFLOW_TRACKING_URI") or f"sqlite:///{(repo_root / 'mlflow.db')}"
-
-
-def _p(v) -> str:
-    return str(v)[:PARAM_MAX]
 
 
 def summary_metrics(summary: dict) -> dict[str, float]:
@@ -70,10 +67,16 @@ def record_metrics(rec: dict) -> dict[str, float]:
 
 
 def log_job(summary: dict, run_dir: Path, job_dir: Path, *, experiment: str,
-            repo_root: Path | None = None) -> str:
-    """Journalise le job ; renvoie l'id du run parent."""
+            repo_root: Path | None = None, redactor: Redactor | None = None) -> str:
+    """Journalise le job ; renvoie l'id du run parent. `redactor` : defaut, les valeurs
+    secretes de l'environnement du processus (redact.SECRET_VALUE_KEYS)."""
     from mlflow.entities import Metric, Param, RunTag
     from mlflow.tracking import MlflowClient
+
+    red = Redactor.from_env() if redactor is None else redactor
+
+    def _p(v) -> str:
+        return red.text(str(v))[:PARAM_MAX]
 
     root = repo_root or Path(__file__).resolve().parent.parent.parent
     client = MlflowClient(tracking_uri(root))
@@ -105,14 +108,18 @@ def log_job(summary: dict, run_dir: Path, job_dir: Path, *, experiment: str,
                              tags=[RunTag("bench.trial", rec.get("trial") or "")])
             client.set_terminated(child.info.run_id, status="FINISHED"
                                   if rec["status"] in VALID_STATUSES else "FAILED")
-        for name in ("summary.json", "report.md"):
-            if (run_dir / name).is_file():
-                client.log_artifact(pid, str(run_dir / name), artifact_path="summary")
         with tempfile.TemporaryDirectory(prefix="bench-job-") as tmp:
+            for name in ("summary.json", "report.md"):
+                if (run_dir / name).is_file():
+                    copy = Path(tmp) / name
+                    with (run_dir / name).open("rb") as src, copy.open("wb") as dst:
+                        red.stream(src, dst)
+                    client.log_artifact(pid, str(copy), artifact_path="summary")
             archive = Path(tmp) / f"{job_dir.name}.tar.gz"
-            with tarfile.open(archive, "w:gz") as tf:
-                tf.add(job_dir, arcname=job_dir.name)
+            red.archive(job_dir, archive)
             client.log_artifact(pid, str(archive), artifact_path="job")
+        if red.count:
+            print(f"[mlflow] {red.summary()}")
     except BaseException:
         status = "FAILED"
         raise

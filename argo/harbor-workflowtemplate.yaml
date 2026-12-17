@@ -55,8 +55,8 @@ spec:
         value: "2Gi"
         description: "Memoire demandee par pod d'essai (agent et verifier)."
       - name: trial_mem_limit
-        value: "8Gi"
-        description: "Plafond memoire par pod d'essai (4Gi en phase 6 : ~9 % de pods agents OOMKilled)."
+        value: "16Gi"
+        description: "Plafond memoire par pod d'essai (4Gi puis 8Gi en phase 6 : 2 a 10 % de pods agents OOMKilled)."
       - name: trial_cpu_request
         value: "500m"
         description: "CPU demande par pod d'essai. requests = limits (CPU ET memoire) : pod Guaranteed."
@@ -163,7 +163,7 @@ spec:
           [[ "$WORKERS" =~ ^[1-9][0-9]*$ ]] || die "workers '$WORKERS' : entier >= 1 attendu"
           [[ "$MAX_FAILURES" =~ ^[0-9]+$ ]] || die "max_consecutive_failures '$MAX_FAILURES' : entier >= 0"
           [[ "$TRIAL_MEM_REQUEST" =~ ^[0-9]+(Mi|Gi)$ ]] || die "trial_mem_request '$TRIAL_MEM_REQUEST' : ex. 2Gi"
-          [[ "$TRIAL_MEM_LIMIT" =~ ^[0-9]+(Mi|Gi)$ ]] || die "trial_mem_limit '$TRIAL_MEM_LIMIT' : ex. 8Gi"
+          [[ "$TRIAL_MEM_LIMIT" =~ ^[0-9]+(Mi|Gi)$ ]] || die "trial_mem_limit '$TRIAL_MEM_LIMIT' : ex. 16Gi"
           [[ "$TRIAL_CPU_REQUEST" =~ ^([0-9]+m|[0-9]+(\.[0-9]+)?)$ ]] || die "trial_cpu_request '$TRIAL_CPU_REQUEST' : ex. 500m ou 2"
           [[ "$TRIAL_CPU_LIMIT" =~ ^([0-9]+m|[0-9]+(\.[0-9]+)?)$ ]] || die "trial_cpu_limit '$TRIAL_CPU_LIMIT' : ex. 2"
           [[ "$CONFIGS" =~ ^C[0-4](,C[0-4])*$ ]] || die "configs '$CONFIGS' : liste de C0..C4"
