@@ -74,6 +74,15 @@ def test_manifest_mounts_writable_dirs_and_terminates_fast(tmp_path):
     assert labels["bench/run-id"] == "run-1"
 
 
+@pytest.mark.parametrize("role, session", [("agent", "t__abc__env"),
+                                           ("verifier", "t__abc__verifier__trial")])
+def test_trial_pods_get_no_api_token_nor_service_variables(tmp_path, role, session):
+    """L'agent a un shell : ni jeton du ServiceAccount, ni MLFLOW_*_PORT des Services du namespace."""
+    spec = _env(tmp_path, role=role, session=session)._manifest()["spec"]["template"]["spec"]
+    assert spec["automountServiceAccountToken"] is False
+    assert spec["enableServiceLinks"] is False
+
+
 def test_exec_script_preserves_values_and_rejects_bad_names(tmp_path):
     script = sk.build_exec_script('printf "%s|%s" "$A" "$PWD"', env={"A": "it's $HOME `x`"},
                                   cwd=str(tmp_path))

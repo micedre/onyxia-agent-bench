@@ -319,6 +319,11 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
                     "metadata": {"labels": labels},
                     "spec": {
                         "restartPolicy": "Never",
+                        # Ni jeton d'API Kubernetes ni variables des Services du namespace : un
+                        # agent (shell) n'a rien a y faire - en phase 6, un agent a trouve et
+                        # interroge le serveur MLflow du namespace via MLFLOW_*_PORT.
+                        "automountServiceAccountToken": False,
+                        "enableServiceLinks": False,
                         # PID 1 = `sleep`, qui ignore SIGTERM : sans cela le pod reste 30 s en
                         # Terminating et chevauche le pod suivant (constate en phase 0).
                         "terminationGracePeriodSeconds": 1,

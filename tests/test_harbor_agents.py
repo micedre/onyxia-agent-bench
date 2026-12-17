@@ -26,6 +26,7 @@ from harbor.models.trial.paths import TrialPaths
 from bench.harbor.agents import (
     AGENT_META,
     BENCH_ERROR_POLICY,
+    MEMORY_LOG,
     STDERR,
     TRANSCRIPT,
     BenchAgentKilledError,
@@ -34,6 +35,7 @@ from bench.harbor.agents import (
     BenchClaudeCode,
     BenchOpenCode,
     failure_for,
+    summarize_samples,
 )
 from bench.harbor.sandbox_local import LocalProcessEnvironment
 from bench.layers import load_ladder, render_opencode
@@ -238,6 +240,9 @@ def test_local_run_renders_the_rung_globally(tmp_path, fake_opencode):
     meta = json.loads((logs / AGENT_META).read_text())
     assert meta["config"] == "C4" and meta["outcome"] == "ok" and meta["exit_code"] == 0
     assert meta["transcript_from_exec"] is False
+    # releves memoire pendant l'agent : au moins un, plus celui de fin
+    assert meta["memory_samples"] >= 1 and meta["memory_last_sample"].startswith("--- ")
+    assert (logs / MEMORY_LOG).read_text().startswith("--- ")
     assert meta["layer_files"] == expected and meta["binary_version"] == "opencode v0.0-fake"
     assert "<instruction>" in meta["argv"] and "Ecris result.txt" not in meta["argv"]
     assert (logs / TRANSCRIPT).read_text() == SAMPLE
@@ -289,6 +294,18 @@ def test_killed_agent_keeps_the_transcript_streamed_by_exec(tmp_path, fake_openc
     assert meta["assistant_turns"] == parse_output(SAMPLE).assistant_turns > 0
     assert (logs / TRANSCRIPT).read_text() == SAMPLE
     assert context.n_input_tokens and context.n_input_tokens > 0
+    assert (logs / MEMORY_LOG).exists()
+
+
+def test_summarize_samples_keeps_the_heaviest_and_the_last():
+    text = ("--- 1 current=100 anon 80 file 20 \n  10 1 500 3 opencode run\n"
+            "--- 3 current=900 anon 850 file 50 \n  42 10 7000000 2 python3 train.py\n"
+            "--- 5 current=300 anon 250 file 50 \n  10 1 600 7 opencode run\n")
+    s = summarize_samples(text)
+    assert s["memory_samples"] == 3
+    assert "python3 train.py" in s["memory_top_sample"]
+    assert s["memory_last_sample"].startswith("--- 5 current=300")
+    assert summarize_samples("") == {}
 
 
 def test_missing_binary_fails_setup(tmp_path, monkeypatch):

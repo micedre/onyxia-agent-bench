@@ -29,7 +29,9 @@ ecrite dans le pod reste collectee (statut `timeout`, note et valide comme avant
 """
 from __future__ import annotations
 
+import asyncio
 import json
+import re
 import shlex
 import tempfile
 import time
@@ -66,6 +68,9 @@ AGENT_LOGS = EnvironmentPaths.agent_dir            # /logs/agent
 TRANSCRIPT = AGENT_TRANSCRIPT
 STDERR = AGENT_STDERR
 EXIT_CODE = "bench-agent.rc"     # code de sortie de l'agent, a travers le `| tee` (dash : pas de pipefail)
+MEMORY_LOG = "bench-memory.log"  # releves memoire pendant l'agent (copie locale, rien dans le pod)
+SAMPLE_EVERY_S = 2
+SAMPLE_MAX_CHARS = 1500
 
 OPENCODE_XDG_CONFIG = "/tmp/bench-xdg-config"     # memes chemins que l'ancien driver pod
 OPENCODE_XDG_DATA = "/tmp/bench-xdg-data"
@@ -139,6 +144,35 @@ def failure_for(rc: int, t: Transcript, cause: Exception | None = None) -> Excep
         return cause
     detail = f" ; {cause}" if cause is not None else ""
     return BenchAgentNoOutputError(f"aucun travail de l'agent : {summary}{detail}")
+
+
+def memory_sampler_command(rc_file: str) -> str:
+    """Releve memoire du conteneur toutes les SAMPLE_EVERY_S secondes, jusqu'a la fin de l'agent
+    (apparition de `rc_file`), diffuse par son propre exec : il survit a la mort du conteneur
+    (OOM, phase 6) et montre quel processus grossissait juste avant. Un releve = une ligne
+    `--- <epoch> current=<octets> anon <octets> file <octets>` (cgroup v2 : `anon` = memoire non
+    recuperable, `file` = cache de pages) puis les plus gros processus (pid ppid rss_kio age args)."""
+    return (
+        "while :; do "
+        'echo "--- $(date +%s) current=$(cat /sys/fs/cgroup/memory.current 2>/dev/null) '
+        "$(grep -E '^(anon|file) ' /sys/fs/cgroup/memory.stat 2>/dev/null | tr '\\n' ' ')\"; "
+        "ps -eo pid=,ppid=,rss=,etimes=,args= --sort=-rss 2>/dev/null | head -n 6 | cut -c1-200; "
+        f"[ -e {rc_file} ] && break; sleep {SAMPLE_EVERY_S}; done")
+
+
+def summarize_samples(text: str) -> dict[str, Any]:
+    """Releve le plus charge et dernier releve (avant la mort du conteneur, s'il a ete tue)."""
+    blocks = [b for b in re.split(r"(?m)^(?=--- )", text) if b.startswith("--- ")]
+    if not blocks:
+        return {}
+
+    def current(block: str) -> int:
+        m = re.match(r"--- \S+ current=(\d+)", block)
+        return int(m.group(1)) if m else -1
+    top = max(blocks, key=current)
+    return {"memory_samples": len(blocks),
+            "memory_top_sample": top.strip()[:SAMPLE_MAX_CHARS],
+            "memory_last_sample": blocks[-1].strip()[:SAMPLE_MAX_CHARS]}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -269,6 +303,16 @@ class _BenchAgent:
                     out[key] = int(parts[1])
         return out
 
+    async def _sample_memory(self, environment: BaseEnvironment, rc_file: str) -> str:
+        try:
+            res = await environment.exec(memory_sampler_command(rc_file))
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - diagnostic best-effort, n'arrete pas l'essai
+            self.logger.warning(f"releves memoire impossibles : {e!r}")
+            return ""
+        return res.stdout or ""
+
     async def _fetch(self, environment: BaseEnvironment, name: str) -> str:
         local = self.logs_dir / name
         try:
@@ -296,9 +340,20 @@ class _BenchAgent:
         shown = [a if a != instruction else "<instruction>" for a in argv]
         await self._write_meta(environment, self._meta(argv=shown, env=self._env()))
 
+        sampler = asyncio.create_task(self._sample_memory(environment, rc_file))
         t0 = time.monotonic()
-        result = await environment.exec(command, env=self._env())
+        try:
+            result = await environment.exec(command, env=self._env())
+        except BaseException:
+            sampler.cancel()     # delai depasse ou erreur : l'exec annule tue aussi le releveur
+            raise
         agent_s = round(time.monotonic() - t0, 3)
+        try:   # le releveur s'arrete seul a l'apparition de rc_file (ou avec le conteneur)
+            samples = await asyncio.wait_for(sampler, timeout=SAMPLE_EVERY_S * 5 + 10)
+        except TimeoutError:
+            samples = ""
+        if samples:
+            (self.logs_dir / MEMORY_LOG).write_text(samples, encoding="utf-8")
 
         stdout, stderr = await self._fetch(environment, TRANSCRIPT), await self._fetch(
             environment, STDERR)
@@ -319,7 +374,8 @@ class _BenchAgent:
             argv=shown, env=self._env(), exit_code=result.return_code, agent_s=agent_s,
             assistant_turns=transcript.assistant_turns, tokens_total=transcript.tokens_total,
             outcome=type(failure).__name__ if failure else "ok",
-            transcript_from_exec=streamed, **await self._memory(environment))
+            transcript_from_exec=streamed, **summarize_samples(samples),
+            **await self._memory(environment))
         try:
             await self._write_meta(environment, meta)
         except Exception as e:  # noqa: BLE001 - la classification prime sur le televersement
