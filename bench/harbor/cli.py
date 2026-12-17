@@ -38,6 +38,8 @@ def cmd_job(args) -> None:
                   "cpu_limit": args.cpu_limit, "mem_limit": args.mem_limit}
         if args.namespace:
             kwargs["namespace"] = args.namespace
+        if args.trial_image:
+            kwargs["image"] = args.trial_image
     jobs = build_jobs(name=name, agent=args.agent, model=model, configs=configs, tasks=tasks,
                       tasks_dir=tasks_dir, seeds=args.seeds, workers=args.workers,
                       sandbox=args.sandbox, jobs_dir=Path(args.jobs_dir).resolve(),
@@ -90,7 +92,9 @@ def add_parsers(sub: argparse._SubParsersAction) -> None:
     pj.add_argument("--cpu-request", default="500m")
     pj.add_argument("--mem-request", default="2Gi")
     pj.add_argument("--cpu-limit", default="2")
-    pj.add_argument("--mem-limit", default="16Gi")
+    pj.add_argument("--mem-limit", default="8Gi")
+    pj.add_argument("--trial-image", default=None,
+                    help="image des pods d'essai (k8s) ; defaut : celle de chaque task.toml")
     pj.add_argument("--name", default=None, help="nom du job (et run_id k8s) ; unique")
     pj.add_argument("--tasks-dir", default=str(REPO / "tasks"))
     pj.add_argument("--jobs-dir", default=str(REPO / "jobs"))

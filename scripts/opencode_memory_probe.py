@@ -135,7 +135,13 @@ def main() -> int:
                     help="secondes accordees apres la reponse lente avant d'arreter l'agent")
     ap.add_argument("--keep", action="store_true",
                     help="garder le dossier de travail (workspace, XDG) dans --out")
+    ap.add_argument("--project-config", action="store_true",
+                    help="comme l'ancien harnais : opencode.json dans le workspace, designe par "
+                         "OPENCODE_CONFIG, et XDG_CONFIG_HOME vide (C0 seulement)")
     args = ap.parse_args()
+    if args.project_config and args.config != "C0":
+        ap.error("--project-config : C0 seulement (l'ancien harnais posait aussi les couches "
+                 "de C1+ dans le workspace, non reproduit ici)")
 
     exe = os.path.realpath(args.binary)
     out = Path(args.out)
@@ -148,8 +154,15 @@ def main() -> int:
         for d in dirs.values():
             d.mkdir()
         agent = BenchOpenCode(logs_dir=work / "logs", model_name=MODEL, bench_config=args.config)
-        layer_files = agent._render(dirs["config"] / "opencode")
         ws = dirs["ws"]
+        if args.project_config:
+            rendered = work / "rendu"
+            layer_files = agent._render(rendered)
+            project_config = ws / "opencode.json"     # non suivi par git, comme l'ancien harnais
+            project_config.write_text((rendered / "opencode.json").read_text())
+        else:
+            layer_files = agent._render(dirs["config"] / "opencode")
+            project_config = None
         git_env = {**os.environ, **GIT_IDENTITY_ENV}
         subprocess.run(["git", "init", "-q"], cwd=ws, check=True, env=git_env)
         (ws / "README.md").write_text("# Projet\n\nDepot de travail de la sonde.\n")
@@ -170,6 +183,8 @@ def main() -> int:
             **GIT_IDENTITY_ENV,
             MARKER: marker,
         }
+        if project_config is not None:
+            env["OPENCODE_CONFIG"] = str(project_config)
         transcript_p, stderr_p = out / "transcript.ndjson", out / "stderr.txt"
         samples: list[dict] = []
         capped = False
@@ -203,6 +218,7 @@ def main() -> int:
                 [exe, "--version"], capture_output=True, text=True, timeout=60, check=False,
                 env={**env, MARKER: marker + "-v"}).stdout.strip().splitlines()[-1:],
             "scenario": args.scenario, "duration_s": args.duration, "config": args.config,
+            "config_placement": "project" if project_config is not None else "global",
             "exit_code": rc, "capped_at_gib": args.max_rss_gib if capped else None,
             "timed_out": timed_out, "processes_left": left,
             "agent_s": round(samples[-1]["t"] - t_launch, 1) if samples else None,

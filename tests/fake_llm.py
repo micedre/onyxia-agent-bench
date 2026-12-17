@@ -60,6 +60,10 @@ class FakeLLM:
     advertise: str = "127.0.0.1"     # adresse donnee aux agents (IP du pod pour un test cluster)
     pace: str | None = None          # un de PACES : premiere requete outillee lente
     pace_seconds: float = 180.0
+    # Suite d'appels d'outil, un par resultat d'outil recu (puis le texte final) : chaque etape
+    # = {"tools": (noms acceptes, par ordre de preference), "args": {...}}. Une cle d'argument
+    # "a|b" prend le nom que declare le schema de l'outil (opencode 1.x `filePath`, 2.x `path`).
+    steps: list[dict] | None = None
     stream_log: list[dict] = field(default_factory=list)
     _server: http.server.ThreadingHTTPServer | None = None
 
@@ -199,7 +203,15 @@ class FakeLLM:
     def _reply(self, body: dict) -> list[dict]:
         model = body.get("model", "fake")
         has_tool_result = any(m.get("role") == "tool" for m in body.get("messages", []))
-        if body.get("tools") and not has_tool_result:
+        if body.get("tools") and self.steps is not None:
+            done = sum(m.get("role") == "tool" for m in body.get("messages", []))
+            if done < len(self.steps):
+                name, args = _resolve_step(self.steps[done], body["tools"])
+                call = {"index": 0, "id": f"call_bench_{done + 1}", "type": "function",
+                        "function": {"name": name, "arguments": json.dumps(args)}}
+                return [_chunk(model, {"role": "assistant", "tool_calls": [call]}),
+                        _chunk(model, {}, "tool_calls"), _usage(model)]
+        elif body.get("tools") and not has_tool_result:
             names = [t.get("function", {}).get("name") for t in body["tools"]]
             tool = next((n for n in ("bash", "shell") if n in names), names[0])
             call = {"index": 0, "id": "call_bench_1", "type": "function",
@@ -279,6 +291,21 @@ class FakeLLM:
             return [{"type": "tool_use", "id": "toolu_bench_1", "name": "Bash",
                      "input": {"command": self.command, "description": "Ecrire le resultat"}}]
         return [{"type": "text", "text": self.final_text if tools else "Titre de test"}]
+
+
+def _resolve_step(step: dict, tools: list[dict]) -> tuple[str, dict]:
+    """(nom de l'outil, arguments) d'une etape de `steps`, d'apres les outils de la requete."""
+    schemas = {t.get("function", {}).get("name"): t.get("function", {}).get("parameters", {})
+               for t in tools}
+    name = next((n for n in step["tools"] if n in schemas), None)
+    if name is None:
+        raise ValueError(f"aucun des outils {step['tools']} dans la requete ({sorted(schemas)})")
+    props = schemas[name].get("properties", {})
+    args = {}
+    for key, value in step["args"].items():
+        names = key.split("|")
+        args[next((n for n in names if n in props), names[0])] = value
+    return name, args
 
 
 def _chunk(model: str, delta: dict, finish: str | None = None) -> dict:

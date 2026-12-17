@@ -89,6 +89,20 @@ def test_job_config_is_complete():
     assert "--plugin bench.harbor.plugins:BenchPlugin" in command(Path("j.yaml"))
 
 
+@pytest.mark.parametrize("extra, image", [([], None),
+                                          (["--trial-image", "example.org/img:2"],
+                                           "example.org/img:2")])
+def test_bench_job_passes_resources_and_trial_image(tmp_path, extra, image):
+    """`bench job` (k8s) : 2Gi/8Gi par defaut, et --trial-image va au sandbox (option `image`)."""
+    from bench.cli import main
+    main(["job", "--suite", "context", "--seeds", "1", "--name", "camp", "--namespace", "ns",
+          "--out", str(tmp_path), "--ingest-dir", "", *extra])
+    cfg = yaml.safe_load((tmp_path / "camp.yaml").read_text())
+    kwargs = cfg["environment"]["kwargs"]
+    assert kwargs["mem_request"] == "2Gi" and kwargs["mem_limit"] == "8Gi"
+    assert kwargs.get("image") == image
+
+
 def test_campaign_end_to_end(tmp_path, fake_env):
     bin_dir, env = fake_env
     (bin_dir / "mode").write_text("ok")

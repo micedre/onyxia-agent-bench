@@ -68,7 +68,7 @@ AGENT_LOGS = EnvironmentPaths.agent_dir            # /logs/agent
 TRANSCRIPT = AGENT_TRANSCRIPT
 STDERR = AGENT_STDERR
 EXIT_CODE = "bench-agent.rc"     # code de sortie de l'agent, a travers le `| tee` (dash : pas de pipefail)
-MEMORY_LOG = "bench-memory.log"  # releves memoire pendant l'agent (copie locale, rien dans le pod)
+MEMORY_LOG = "bench-memory.log"  # releves memoire pendant l'agent (diffuses, et copie dans le pod)
 SAMPLE_EVERY_S = 2
 SAMPLE_MAX_CHARS = 1500
 
@@ -146,18 +146,22 @@ def failure_for(rc: int, t: Transcript, cause: Exception | None = None) -> Excep
     return BenchAgentNoOutputError(f"aucun travail de l'agent : {summary}{detail}")
 
 
-def memory_sampler_command(rc_file: str) -> str:
+def memory_sampler_command(rc_file: str, log_file: str) -> str:
     """Releve memoire du conteneur toutes les SAMPLE_EVERY_S secondes, jusqu'a la fin de l'agent
-    (apparition de `rc_file`), diffuse par son propre exec : il survit a la mort du conteneur
-    (OOM, phase 6) et montre quel processus grossissait juste avant. Un releve = une ligne
+    (apparition de `rc_file`). Diffuse par son propre exec, il survit a la mort du conteneur
+    (OOM, phase 6) ; recopie dans `log_file` (dossier des logs de l'agent, rapatrie par Harbor),
+    il survit aussi a l'annulation de l'agent (delai depasse). Un releve = une ligne
     `--- <epoch> current=<octets> anon <octets> file <octets>` (cgroup v2 : `anon` = memoire non
-    recuperable, `file` = cache de pages) puis les plus gros processus (pid ppid rss_kio age args)."""
+    recuperable, `file` = cache de pages) puis les plus gros processus
+    (pid ppid rss_kio age_s cpu_s args) : le temps CPU distingue un agent qui attend le modele
+    d'un agent qui tourne a vide (opencode 1.18.29 : un coeur plein pendant l'attente)."""
     return (
         "while :; do "
         'echo "--- $(date +%s) current=$(cat /sys/fs/cgroup/memory.current 2>/dev/null) '
         "$(grep -E '^(anon|file) ' /sys/fs/cgroup/memory.stat 2>/dev/null | tr '\\n' ' ')\"; "
-        "ps -eo pid=,ppid=,rss=,etimes=,args= --sort=-rss 2>/dev/null | head -n 6 | cut -c1-200; "
-        f"[ -e {rc_file} ] && break; sleep {SAMPLE_EVERY_S}; done")
+        "ps -eo pid=,ppid=,rss=,etimes=,times=,args= --sort=-rss 2>/dev/null "
+        "| head -n 6 | cut -c1-200; "
+        f"[ -e {rc_file} ] && break; sleep {SAMPLE_EVERY_S}; done | tee -a {log_file}")
 
 
 def summarize_samples(text: str) -> dict[str, Any]:
@@ -304,8 +308,9 @@ class _BenchAgent:
         return out
 
     async def _sample_memory(self, environment: BaseEnvironment, rc_file: str) -> str:
+        log_file = shlex.quote((AGENT_LOGS / MEMORY_LOG).as_posix())
         try:
-            res = await environment.exec(memory_sampler_command(rc_file))
+            res = await environment.exec(memory_sampler_command(rc_file, log_file))
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - diagnostic best-effort, n'arrete pas l'essai
@@ -354,6 +359,8 @@ class _BenchAgent:
             samples = ""
         if samples:
             (self.logs_dir / MEMORY_LOG).write_text(samples, encoding="utf-8")
+        else:   # flux perdu : la copie ecrite dans le pod, si le conteneur vit encore
+            samples = await self._fetch(environment, MEMORY_LOG)
 
         stdout, stderr = await self._fetch(environment, TRANSCRIPT), await self._fetch(
             environment, STDERR)
@@ -423,8 +430,10 @@ class BenchOpenCode(_BenchAgent, OpenCode):
 
     def _env(self) -> dict[str, str]:
         # XDG_CONFIG_HOME isole aussi la config opencode-onyxia cuite dans l'image (~/.config).
+        # OPENCODE_DISABLE_AUTOUPDATE : la version de l'image ne doit pas changer pendant un run
+        # (reconnue par opencode 1.18 et 2.x).
         return {"XDG_CONFIG_HOME": OPENCODE_XDG_CONFIG, "XDG_DATA_HOME": OPENCODE_XDG_DATA,
-                "CI": "1"}
+                "CI": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1"}
 
 
 class BenchClaudeCode(_BenchAgent, ClaudeCode):

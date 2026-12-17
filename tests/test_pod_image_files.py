@@ -17,7 +17,7 @@ WORKFLOW = yaml.safe_load((REPO / ".github/workflows/pod-image.yml").read_text(e
 
 
 def _arg(name: str) -> str:
-    m = re.search(rf"^ARG {name}=(.+)$", DOCKERFILE, re.MULTILINE)
+    m = re.search(rf"^ARG {name}=(.*)$", DOCKERFILE, re.MULTILINE)
     assert m, f"ARG {name} absent du Dockerfile"
     return m.group(1).strip()
 
@@ -35,12 +35,14 @@ def test_default_pod_image_is_the_published_image_for_these_dockerfile_args():
     Dockerfile : <tag de la base>-claude<version> sur l'image du workflow. Sinon un run par defaut
     tirerait une image qui n'existe pas (ImagePullBackOff, cellules `never_ran`)."""
     base_tag = _arg("BASE_IMAGE").rsplit(":", 1)[1]
-    expected = f"{WORKFLOW['env']['IMAGE']}:{base_tag}-claude{_arg('CLAUDE_VERSION')}"
+    opencode = _arg("OPENCODE_VERSION")      # vide : l'opencode de l'image de base, pas de suffixe
+    suffix = f"-opencode{opencode}" if opencode else ""
+    expected = f"{WORKFLOW['env']['IMAGE']}:{base_tag}-claude{_arg('CLAUDE_VERSION')}{suffix}"
     assert k8s.DEFAULT_POD_IMAGE == expected
 
 
 def test_scripts_are_executable_valid_bash():
-    for name in ("install-claude.sh", "write-manifest.sh"):
+    for name in ("install-claude.sh", "install-opencode.sh", "write-manifest.sh"):
         p = POD / name
         assert os.access(p, os.X_OK), f"{name} n'est pas executable"
         assert subprocess.run(["bash", "-n", str(p)]).returncode == 0
@@ -53,6 +55,11 @@ def test_dockerfile_follows_upstream_conventions():
     assert DOCKERFILE.rstrip().endswith("USER 1000")                # on rend la main a onyxia
     assert "/opt/fix-user-permissions.sh" in DOCKERFILE and "/opt/clean.sh" in DOCKERFILE
     assert "ENV DISABLE_AUTOUPDATER=1" in DOCKERFILE
+    assert "ENV OPENCODE_DISABLE_AUTOUPDATE=1" in DOCKERFILE
+    # opencode remplace seulement si une version est donnee, verifie (sha512) par le script
+    assert 'if [ -n "${OPENCODE_VERSION}" ]; then /opt/install-opencode.sh' in DOCKERFILE
+    script = (POD / "install-opencode.sh").read_text()
+    assert "sha512sum --check --strict" in script and "command -v opencode" in script
     instructions = {line.split()[0].upper() for line in DOCKERFILE.splitlines()
                     if line.strip() and not line.lstrip().startswith(("#", "-", "&&"))
                     and line[0].isalpha()}
@@ -81,10 +88,22 @@ def test_workflow_publishes_to_the_expected_package():
     assert steps["Build and push"]["with"]["push"] is True
     trig = WORKFLOW.get("on", WORKFLOW.get(True))
     assert "docker/pod/**" in trig["push"]["paths"] and "workflow_dispatch" in trig
+    assert trig["push"]["branches"] == ["main"]
+    assert "opencode_version" in trig["workflow_dispatch"]["inputs"]
+    # une construction depuis une branche ne deplace pas `latest`, et le tag porte la version
+    # d'opencode quand elle remplace celle de la base (le tag historique reste intact)
+    tags = steps["Image tags and labels"]["with"]["tags"]
+    assert "type=raw,value=latest,enable={{is_default_branch}}" in tags
+    assert "value=${{ steps.v.outputs.tag }}" in tags
+    resolve = steps["Resolve versions"]["run"]
+    assert "${opencode:+-opencode$opencode}" in resolve
+    for name in ("Build (not pushed)", "Build and push"):
+        assert "OPENCODE_VERSION=${{ steps.v.outputs.opencode }}" in steps[name]["with"]["build-args"]
 
 
 def test_smoke_test_checks_the_pinned_version_and_the_task_libs():
     run = next(s["run"] for s in WORKFLOW["jobs"]["build"]["steps"] if s.get("name") == "Smoke test")
-    for needle in ("claude --version", "opencode --version", "sklearn", "mlflow", "geopandas",
-                   "testthat", "targets", "id -u"):
+    for needle in ("claude --version", "opencode --version", "OPENCODE_VERSION", "sklearn",
+                   "mlflow", "geopandas", "testthat", "targets", "id -u",
+                   "OPENCODE_DISABLE_AUTOUPDATE"):
         assert needle in run, needle

@@ -32,12 +32,16 @@ Chaque essai = un pod **agent** (seul à recevoir les clés de l'agent) puis un 
 (aucun Secret) qui note le workspace collecté. Le nettoyage de fin de workflow supprime les Jobs
 et le Secret de la campagne entière (label `bench/campaign`), jamais ceux d'une autre campagne.
 
-Ressources des pods d'essai : `trial_mem_request`/`trial_mem_limit` (2Gi/16Gi) et
-`trial_cpu_request`/`trial_cpu_limit` (500m/2). Le plafond de 16Gi vient des agents tués à 8Gi :
-opencode grossit de 0,5 à 4 GiB pendant les longues étapes du modèle (cf.
-`docs/harbor-rebaseline-report.md`, « Fiabilité »). Avec requests = limits pour la mémoire ET le
-CPU, le pod est *Guaranteed* : il n'est plus la première victime d'un manque de mémoire du nœud
-(cf. `docs/harbor-rewrite-plan.md`, phase 6). Ce réglage réserve toute la limite sur le nœud.
+Ressources des pods d'essai : `trial_mem_request`/`trial_mem_limit` (2Gi/8Gi) et
+`trial_cpu_request`/`trial_cpu_limit` (500m/2). Les agents tués (`OOMKilled`) de la phase 6
+venaient d'opencode 1.18.29, qui grossit de 20 à 60 MiB/s tant que le modèle n'a pas fini de
+répondre ; un plafond de 16Gi n'y changeait rien (cf. `docs/harbor-rebaseline-report.md`,
+« Fiabilité »). Avec requests = limits pour la mémoire ET le CPU, le pod est *Guaranteed* (ce
+réglage réserve toute la limite sur le nœud).
+
+`trial_image` remplace l'image des pods d'essai (agent et verifier) donnée par chaque
+`task.toml`, par exemple pour comparer deux versions d'opencode ; l'image utilisée est
+enregistrée dans le rapport de notation de chaque essai.
 
 Les fichiers envoyés à MLflow (archive du job, `summary.json`, `report.md`, paramètres) ont les
 valeurs secrètes du Secret masquées (`<masque:NOM>`, `bench/harbor/redact.py`) : un agent qui

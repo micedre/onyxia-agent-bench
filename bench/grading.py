@@ -29,6 +29,7 @@ from pathlib import Path
 import yaml
 
 from bench.schema import Check, Transcript, skipped
+from bench.transcripts import SHELL_TOOLS
 
 # --- motifs de secrets / mauvaises pratiques ---
 # Pas de motif "URL minio codee en dur" ici : un hostname n'est pas un secret. Un manifeste
@@ -678,10 +679,10 @@ def first_match_turn(transcript: Transcript, patterns: list[str]) -> int | None:
 
 
 def bash_commands(transcript: Transcript) -> list[str]:
-    """Commandes shell lancees par l'agent (tool bash)."""
+    """Commandes shell lancees par l'agent (outil `bash`, `shell` depuis opencode 2.x)."""
     cmds = []
     for ev in transcript.tool_events:
-        if ev.name != "bash":
+        if ev.name not in SHELL_TOOLS:
             continue
         try:
             inp = json.loads(ev.raw.get("part", {}).get("state", {}).get("input", "{}")) \

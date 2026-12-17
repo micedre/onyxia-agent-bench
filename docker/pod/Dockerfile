@@ -14,6 +14,9 @@ FROM ${BASE_IMAGE}
 # Repete apres FROM : un ARG d'avant FROM n'est pas visible dans les etapes suivantes.
 ARG BASE_IMAGE
 ARG CLAUDE_VERSION=2.1.286
+# Vide : l'opencode de l'image de base (1.18.29). Une version X.Y.Z (2.x) le remplace, et le tag
+# publie prend le suffixe -opencodeX.Y.Z (cf. .github/workflows/pod-image.yml).
+ARG OPENCODE_VERSION=
 
 LABEL maintainer="micedre" \
       org.opencontainers.image.description="onyxia-agent-bench cell image: Onyxia r-python-julia + opencode + Claude Code + task libraries" \
@@ -21,13 +24,16 @@ LABEL maintainer="micedre" \
 
 USER root
 
-COPY --chmod=0755 install-claude.sh write-manifest.sh /opt/
+COPY --chmod=0755 install-claude.sh install-opencode.sh write-manifest.sh /opt/
 COPY requirements.txt /tmp/requirements.txt
 
-# - claude : binaire natif, version epinglee, sha256 verifie (/usr/local/bin/claude)
-# - python : bibliotheques des taches, par-dessus celles de l'image de base
-# - R      : testthat et targets (t05, t26) ; renv, devtools, lintr existent deja
+# - claude   : binaire natif, version epinglee, sha256 verifie (/usr/local/bin/claude)
+# - opencode : si OPENCODE_VERSION est donnee, binaire npm epingle, sha512 verifie
+#              (/usr/local/bin/opencode, a la place de celui de l'image de base)
+# - python   : bibliotheques des taches, par-dessus celles de l'image de base
+# - R        : testthat et targets (t05, t26) ; renv, devtools, lintr existent deja
 RUN /opt/install-claude.sh "${CLAUDE_VERSION}" && \
+    if [ -n "${OPENCODE_VERSION}" ]; then /opt/install-opencode.sh "${OPENCODE_VERSION}"; fi && \
     uv pip install --system --no-cache -r /tmp/requirements.txt && \
     install2.r --ncpus -1 --error testthat targets styler && \
     BASE_IMAGE_REF="${BASE_IMAGE}" /opt/write-manifest.sh && \
@@ -38,5 +44,6 @@ RUN /opt/install-claude.sh "${CLAUDE_VERSION}" && \
 
 # La version installee est epinglee : elle ne doit pas se mettre a jour pendant un run.
 ENV DISABLE_AUTOUPDATER=1
+ENV OPENCODE_DISABLE_AUTOUPDATE=1
 
 USER 1000

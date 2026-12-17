@@ -42,6 +42,10 @@ AGENTS = ("opencode", "claude")
 # (constate avec opencode 2.5.1, `opencode run` non interactif).
 _PERMISSION_REJECTED = ("rejected permission", "cannot ask the user for permission")
 _OUTPUT_KEEP = 4000  # caracteres de sortie d'outil conserves par evenement
+# Outils renommes par opencode 2.x : `task` -> `subagent` (delegation a un sous-agent),
+# `bash` -> `shell` (meme forme d'evenement : state.input.command).
+SUBAGENT_TOOLS = ("task", "subagent")
+SHELL_TOOLS = ("bash", "shell")
 
 
 def _as_int(x) -> int:
@@ -89,7 +93,7 @@ def _ingest_part(t: Transcript, outer: dict, part: dict):
             t.tool_errors += 1
         if any(m in output or m in error for m in _PERMISSION_REJECTED):
             t.permission_rejections += 1
-        if name == "task":
+        if name in SUBAGENT_TOOLS:
             t.subagent_calls += 1
     elif ptype in ("step-finish", "step_finish") or outer.get("type") == "step_finish":
         t.assistant_turns += 1

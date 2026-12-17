@@ -22,7 +22,7 @@ IMAGE = "example.org/image:tag"
 
 
 def _env(tmp_path: Path, *, role: str | None, session: str = "t__abc__env",
-         secret: str | None = "run-secret") -> OnyxiaK8sEnvironment:
+         secret: str | None = "run-secret", **options) -> OnyxiaK8sEnvironment:
     trial = tmp_path / "trial"
     trial.mkdir(exist_ok=True)
     env_vars = {sk.ROLE_ENV: role} if role else {}
@@ -31,7 +31,7 @@ def _env(tmp_path: Path, *, role: str | None, session: str = "t__abc__env",
         trial_paths=TrialPaths(trial),
         task_env_config=EnvironmentConfig(docker_image=IMAGE, workdir="/tmp/bench-cell",
                                           env=env_vars),
-        namespace="ns", secret_name=secret, run_id="run 1")
+        namespace="ns", secret_name=secret, run_id="run 1", **options)
 
 
 def _container(env: OnyxiaK8sEnvironment) -> dict:
@@ -81,6 +81,34 @@ def test_trial_pods_get_no_api_token_nor_service_variables(tmp_path, role, sessi
     spec = _env(tmp_path, role=role, session=session)._manifest()["spec"]["template"]["spec"]
     assert spec["automountServiceAccountToken"] is False
     assert spec["enableServiceLinks"] is False
+
+
+def test_default_resources_are_2gi_requested_8gi_limit(tmp_path):
+    """8Gi : 16Gi n'evitait pas les OOM d'opencode 1.18.29 (phase 6) et surchargeait les noeuds."""
+    res = _container(_env(tmp_path, role="agent"))["resources"]
+    assert res == {"requests": {"cpu": "500m", "memory": "2Gi"},
+                   "limits": {"cpu": "2", "memory": "8Gi"}}
+
+
+@pytest.mark.parametrize("role, session", [("agent", "t__abc__env"),
+                                           ("verifier", "t__abc__verifier__trial")])
+def test_image_option_overrides_the_task_image_everywhere(tmp_path, role, session, monkeypatch):
+    """`image` (bench job --trial-image) remplace l'image du task.toml pour les deux pods, et
+    c'est elle que le verifier enregistre (BENCH_IMAGE)."""
+    assert _container(_env(tmp_path, role=role, session=session))["image"] == IMAGE
+    other = "example.org/autre:2"
+    env = _env(tmp_path, role=role, session=session, image=other)
+    assert _container(env)["image"] == other and env.image == other
+    fake = tmp_path / "bin" / "kubectl"
+    fake.parent.mkdir(exist_ok=True)
+    fake.write_text('#!/bin/sh\ncat > "$KUBECTL_STDIN"\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("KUBECTL_STDIN", str(tmp_path / "stdin"))
+    env._pod_name = "pod-1"
+    assert asyncio.run(env.exec("true")).return_code == 0
+    script = (tmp_path / "stdin").read_text()
+    assert other in script and IMAGE not in script
 
 
 def test_exec_script_preserves_values_and_rejects_bad_names(tmp_path):

@@ -106,17 +106,21 @@ class OnyxiaK8sOptions(EnvironmentOptions):
     ready_timeout_sec: int = Field(default=1500, description="Attente max du pod Ready.")
     max_lifetime_sec: int = Field(
         default=4 * 3600, description="Duree de vie max du pod (sleep + activeDeadlineSeconds).")
+    # Image des pods d'essai (agent et verifier). Defaut : [environment].docker_image de la
+    # tache. Sert a comparer deux images (versions d'agent) sans toucher aux task.toml.
+    image: str | None = Field(
+        default=None, description="Image des pods d'essai (defaut : celle du task.toml).")
     # Memoire : 1Gi/4Gi comme l'ancien harnais jusqu'a la phase 6, ou ~9 % des pods agents ont
-    # ete tues (OOMKilled) contre ~0,1 % historiquement, pics des survivants jusqu'a 3,3 Gi.
-    # 2Gi demandes (pic median observe ~1,8 Gi : placement sur un noeud qui les a). Plafond
-    # 16Gi : a 8Gi, 2 a 10 % des agents restaient tues, opencode grossissant de 0,5 a 4 Gi
-    # pendant les longues etapes du modele (docs/harbor-rebaseline-report.md, « Fiabilite »).
-    # Le plafond ne reserve rien sur le noeud tant que requests < limits ; le pod verifier,
-    # qui a les memes ressources, ne demarre qu'apres la suppression du pod agent.
+    # ete tues (OOMKilled). Cause : opencode 1.18.29 grossit de 20 a 60 MiB/s tant que le
+    # modele n'a pas fini de repondre (docs/harbor-rebaseline-report.md, « Fiabilite ») ; un
+    # plafond de 16Gi n'y changeait rien (11 agents tues sur 50). 2Gi demandes (pic median
+    # observe ~1,8 Gi : placement sur un noeud qui les a), 8Gi de plafond. Le plafond ne
+    # reserve rien sur le noeud tant que requests < limits ; le pod verifier, qui a les memes
+    # ressources, ne demarre qu'apres la suppression du pod agent.
     cpu_request: str = "500m"
     mem_request: str = "2Gi"
     cpu_limit: str = "2"
-    mem_limit: str = "16Gi"
+    mem_limit: str = "8Gi"
 
 
 def detect_namespace(explicit: str | None) -> str | None:
@@ -253,6 +257,11 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         if not self.task_env_config.docker_image:
             raise ValueError("onyxia-k8s exige [environment].docker_image (pas de build d'image)")
 
+    @property
+    def image(self) -> str:
+        """Image des pods de cet essai : l'option `image` si donnee, sinon celle de la tache."""
+        return self._opts.image or self.task_env_config.docker_image or ""
+
     @classmethod
     def preflight(cls, kwargs: dict[str, Any] | None = None) -> None:
         """Avant la mise en file des trials : kubectl, namespace, droits, cles presentes (noms
@@ -297,7 +306,7 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         }
         container: dict[str, Any] = {
             "name": "cell",
-            "image": self.task_env_config.docker_image,
+            "image": self.image,
             "command": ["sleep", str(opts.max_lifetime_sec)],
             "env": [{"name": k, "value": v} for k, v in GIT_IDENTITY_ENV.items()],
             "resources": {
@@ -482,7 +491,7 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
     ) -> ExecResult:
         # `user` ignore : pod mono-utilisateur (uid de l'image), cf. docstring du module.
         merged_env = {**bench_env(workdir=self.task_env_config.workdir or "/",
-                                  image=self.task_env_config.docker_image or ""),
+                                  image=self.image),
                       **(self._merge_env(env) or {})}
         script = build_exec_script(command, env=merged_env,
                                    cwd=cwd or self.task_env_config.workdir)

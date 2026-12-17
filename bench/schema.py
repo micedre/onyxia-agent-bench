@@ -87,7 +87,7 @@ class Transcript:
     assistant_turns: int = 0      # nombre de tours LLM (step_finish)
     permission_rejections: int = 0
     tool_errors: int = 0
-    subagent_calls: int = 0       # appels au tool `task` (delegation a un sous-agent)
+    subagent_calls: int = 0       # appels au tool `task` (`subagent` depuis opencode 2.x)
 
     @property
     def tool_events(self) -> list[Event]:
