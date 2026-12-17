@@ -27,9 +27,11 @@ recalculés par `scripts/rebaseline_report.py` (voir « Reproduire »).
    le conteneur qui dépasse sa limite. Les relevés mémoire désignent **opencode lui-même** :
    son processus tient 96 à 99 % de la mémoire du conteneur au pic, et grossit pendant les
    étapes où le modèle met plusieurs minutes à répondre. **Relever le plafond à 16 GiB
-   (`c71206a`) n'a pas aidé** : 11 agents tués sur 50, tous à 16 GiB. Cette mémoire est en
-   grande partie récupérable (jusqu'à 9 GiB rendus en 2 s), mais trop tard ; la cause dans
-   opencode n'est pas identifiée.
+   (`c71206a`) n'a pas aidé** : 11 agents tués sur 50, tous à 16 GiB. **La cause est un
+   défaut d'opencode 1.18.29**, la version de l'image : reproduit en local avec un faux
+   modèle lent, 1.18.29 occupe un cœur entier et grossit de 20 à 60 MiB/s tant que le modèle
+   n'a pas fini de répondre, même s'il n'envoie rien. opencode 2.5.1 et 2.6.1 restent
+   stables (±35 MiB) dans les mêmes conditions.
 6. **Les pods d'essai n'étaient pas isolés du namespace** : jeton du ServiceAccount monté et
    variables des Services exposées. Un agent C0 a trouvé le serveur MLflow du namespace et y
    a essayé 20 couples identifiant/mot de passe par défaut (tous refusés, 401). Corrigé en
@@ -382,7 +384,7 @@ agents tués. C'est l'inverse : 11 agents tués sur 50 (`OOMKilled`), le pire de
   `fetch`) suit 260 à 1 060 MiB/s de déchets sans dépasser 70 MiB, avec ou sans
   `BUN_JSC_forceRAMSize`. L'essai a tourné avec le binaire local (opencode 2.5.1, Bun
   1.4.4), pas celui de l'image (opencode 1.18.29). Le déchet vient du code d'opencode
-  pendant une réponse lente.
+  pendant une réponse lente ; la section suivante le reproduit avec opencode lui-même.
 - **Les relevés des essais en délai dépassé sont perdus.** Le releveur est annulé avec
   l'agent (`bench/harbor/agents.py`, `run`). Or l'essai t03 en délai dépassé de ce run est
   resté 2 054 s dans une seule étape du modèle sans être tué : c'est lui qui dirait si toute
@@ -392,8 +394,60 @@ Aucun plafond n'est donc sûr. À 54 MiB/s, une étape de 4 minutes prend 13 GiB
 91 MiB/s, 21 GiB. Un plafond plus haut retarde la mort (3 à 5 minutes après le début de
 l'étape au lieu de 1 à 2), ce qui coûte plus de tokens et de temps par essai perdu. Avec
 seulement 2 GiB demandés, quatre agents en parallèle peuvent aussi occuper jusqu'à 64 GiB
-non réservés sur les nœuds. Le comportement d'opencode mérite d'être signalé en amont
-(`docs/UPSTREAM_FINDINGS.md`).
+non réservés sur les nœuds.
+
+**La cause : opencode 1.18.29, reproduit en local**
+
+`scripts/opencode_memory_probe.py` lance `opencode run` comme le banc (même commande, config
+du barreau rendue par `render_opencode`, modèle `onyxia/deepseek-4-1-flash`) contre un faux
+modèle local (`tests/fake_llm.py`, option `pace`) qui étire sa première réponse sur 3 minutes.
+Toutes les 0,5 s, la sonde relève la mémoire (RSS) et le temps CPU des processus opencode.
+Quatre scénarios :
+
+- raisonnement lent (`reasoning_content`, ~10 jetons/s) puis une longue commande arrivant
+  par morceaux de 4 caractères, comme les étapes longues de deepseek ;
+- silence complet jusqu'à la fin ;
+- silence avec un commentaire keep-alive et un delta vide toutes les 100 ms ;
+- témoin : le même contenu que le premier, livré en 2 s.
+
+Trois versions : 1.18.29 (celle de l'image), 2.5.1 et 2.6.1 (sortie le 17 décembre). Plafond de
+sécurité de la sonde : 6 GiB. Résultats (`runs/opencode-memory-probe/report.md`, 19 runs ;
+hausse de la mémoire d'opencode pendant la réponse) :
+
+| scénario (réponse de 3 min) | 1.18.29 (deux runs) | 2.5.1 | 2.6.1 |
+|---|---|---|---|
+| raisonnement lent, C0 | +5,3 et +5,4 GiB, arrêtés au plafond après ~2 min | +5 MiB | +5 MiB |
+| silence, C0 | +5,3 GiB (plafond) ; +3,5 GiB puis bloqué | −33 MiB | −18 MiB |
+| keep-alive, C0 | +3,7 et +3,8 GiB, puis bloqué | +2 MiB | −33 MiB |
+| raisonnement lent, C4 | +2,1 GiB puis bloqué ; +5,3 GiB (plafond) | +2 MiB | +18 MiB |
+| même contenu en 2 s, C0 | +19 MiB | +16 MiB | +29 MiB |
+
+- **La croissance est reproduite, au débit du cluster** : 20 à 60 MiB/s pour 1.18.29, contre
+  54 MiB/s en médiane dans le run `-16gi`.
+- **C'est l'attente qui coûte, pas le contenu** : 1.18.29 grossit même quand le modèle
+  n'envoie rien, et le même contenu livré en 2 s ne coûte rien.
+- **1.18.29 tourne à vide pendant l'attente** : il occupe un cœur entier (99 à 105 % d'un
+  CPU) pendant toute la réponse lente, contre 2 à 5 % pour 2.5.1 et 2.6.1. Une boucle active
+  alloue en attendant le modèle ; le ramasse-miettes rend une partie de la mémoire (chutes
+  jusqu'à 1,7 GiB) sans suivre.
+- **1.18.29 peut aussi rester bloqué** : dans les 4 runs non arrêtés au plafond, la réponse
+  terminée, il n'exécute pas la commande demandée dans les 2 minutes suivantes et occupe
+  toujours un cœur. Les versions 2.x exécutent la commande et finissent dans tous les cas.
+- **Ni le Rust ni la 2.6 n'y sont pour rien** : la 2.6 réécrit en Rust l'application de
+  bureau (Rune) ; `opencode run` reste le serveur TypeScript sur Bun (Bun 1.4.4 dans 2.5.1
+  et 2.6.1, Bun 1.3.14 dans 1.18.29). La 2.5.1 est déjà saine : le correctif est arrivé
+  entre 1.18.29 et 2.5.1, sans que ce rapport l'identifie.
+
+Limites : poste de développement local (pas un pod), un seul run par case pour les versions
+2.x, et un faux modèle : le flux réel de la passerelle peut différer. Mais les trois formes
+d'attente testées suffisent toutes à faire grossir 1.18.29, et aucune ne fait grossir les
+versions 2.x.
+
+Passer le banc à opencode 2.6.x supprimerait donc vraisemblablement les agents tués ; un run
+sur le cluster doit le vérifier. C'est une nouvelle série de résultats (nouvelle image, puis
+re-baseline). La compatibilité est en partie vérifiée : `test_real_cli_c0_vs_c4` passe avec
+2.5.1 (C0 et C4, refus compté), et 2.6.1 a exécuté la commande et produit un transcript lu par
+le parseur du banc dans chaque run de la sonde.
 
 ## Isolation des pods d'essai
 
@@ -459,8 +513,9 @@ non plus (comparaison au Secret, sans afficher la valeur).
   au niveau config, 0.71 en moyenne des essais).
 - Les essais exclus (agents tués) se concentrent sur t18, t23 et t03. Ils dépendent d'étapes
   du modèle très longues (voir « Fiabilité »), donc de la charge de la passerelle au moment
-  du run, et d'une croissance d'opencode dont le débit varie d'un run à l'autre. Le run
-  `-16gi` en exclut 11 sur 50.
+  du run, et d'un défaut d'opencode 1.18.29 dont le débit varie d'un run à l'autre. Le run
+  `-16gi` en exclut 11 sur 50. Le même défaut peut aussi ralentir des essais valides : en
+  local, 1.18.29 reste parfois bloqué après une réponse lente.
 - Jusqu'à ce rapport, l'IC du delta apparié dépendait de `PYTHONHASHSEED` (ordre d'une
   intersection d'ensembles dans `bench.stats.aggregate`), à ±0.01 près : les IC enregistrés
   dans les `summary.json` des runs en portent la trace. Corrigé (paires triées) ; les
@@ -470,12 +525,11 @@ non plus (comparaison au Secret, sans afficher la valeur).
 
 1. Mesurer l'effet `continue_loop_on_deny` seul : barreau C0 + ce réglage (ou réglage dans
    la base), puis re-baseline des modèles. Décision à prendre sur la définition de l'échelle.
-2. Agents tués : le plafond de 16 GiB ne les supprime pas (11 sur 50 dans le run `-16gi`).
-   Pistes : revenir à 8 Gi en *Guaranteed* (les deux runs ainsi réglés ont eu 3 puis
-   0 agents tués, sans que la QoS soit établie comme cause) ; garder les relevés mémoire
-   des essais en délai dépassé et y ajouter le temps CPU d'opencode ; essayer une version
-   plus récente d'opencode (nouvelle série de résultats) ; signaler en amont la croissance
-   d'opencode pendant les longues étapes du modèle, relevés à l'appui.
+2. Agents tués : la cause est un défaut d'opencode 1.18.29, absent de 2.5.1 et 2.6.1 (sonde
+   locale). Proposé : construire l'image avec opencode 2.6.x, vérifier par un run deepseek
+   sur le cluster qu'il n'y a plus d'agent tué, revenir à un plafond de 8 Gi, puis refaire
+   les re-baselines (nouvelle série de résultats). Utile aussi : garder les relevés mémoire
+   des essais en délai dépassé et y ajouter le temps CPU d'opencode.
 3. Archives MLflow des runs antérieurs à `c71206a` : elles contiennent la clé LLM pour
    16 essais ; les supprimer ou les remplacer par des archives masquées, et changer la clé
    si elle a pu être vue.

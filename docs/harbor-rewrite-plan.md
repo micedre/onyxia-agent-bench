@@ -846,3 +846,35 @@ then 11). Delta +0.48 [+0.26, +0.70] (n=15). Pooled deepseek over four runs: +0.
   - make the memory readings survive timeouts and add opencode CPU time;
   - try a newer opencode, which starts a new results series;
   - report the growth upstream.
+
+#### 2026-12-17 — Phase 6, step 7: the growth is an opencode 1.18.29 bug (local probe)
+The user asked whether opencode 2.6 ("uses Rust") could help.
+- **Where 2.6 uses Rust:** only the desktop app and its web UI (Rune). The 40/90 MB figures
+  exclude the server process.
+- **The Rust TUI** (`packages/cli-rs`, "opencode-native") is unshipped and is a client of the
+  TS server.
+- **`opencode run` is still TypeScript on Bun:** Bun 1.4.4 in both 2.5.1 and 2.6.1, Bun
+  1.3.14 in 1.18.29.
+
+New tooling, all reusable for future versions:
+- `tests/fake_llm.py` gets `pace` scenarios: `reasoning`, `silent`, `keepalive`, `fast`.
+  The default is unchanged, and `tests/test_fake_llm_pacing.py` covers them.
+- `scripts/opencode_memory_probe.py` runs `opencode run` exactly as `BenchOpenCode` does
+  (same argv/env, rung rendered by `render_opencode`, isolated XDG/HOME). Every 0.5 s it
+  samples RSS and CPU of the processes carrying a probe env marker, with a 6 GiB cap.
+- Binaries came from npm with an integrity check: `opencode-linux-x64@1.18.29` and
+  `@opencode/cli-linux-x64@2.6.1`. 2.5.1 is the local install.
+
+Results: 19 runs, 3-minute slow response; `runs/opencode-memory-probe/report.md`.
+- **1.18.29 grows in every slow scenario, including pure silence**: +2.1 to +5.4 GiB, at
+  20–60 MiB/s (the cluster `-16gi` median was 54). It burns a full core (99–105 % CPU) for
+  the whole wait.
+- **1.18.29 also hangs:** in the 4 runs that didn't hit the cap, it never ran the tool call
+  within 2 minutes of the end of the response.
+- **2.5.1 and 2.6.1 stay within ±35 MiB**, at 2–5 % CPU, and always finish.
+- **The fast control (same content in 2 s)** is flat for all three versions.
+- Conclusion: the OOM kills come from opencode 1.18.29. The fix landed between 1.18.29 and
+  2.5.1; it is not the 2.6 Rust work.
+- Proposed, not done (user decision): build the image with opencode 2.6.x, run deepseek on
+  the cluster to confirm there are no kills, go back to an 8Gi limit, then re-baseline
+  (new results series).
