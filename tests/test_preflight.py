@@ -215,7 +215,8 @@ def test_opencode_model_served_but_not_declared_in_harness(models_server, tmp_pa
 
 def test_harness_declares_the_new_models():
     from bench.preflight import _undeclared_in_harness
-    for m in ("qwen4-35b-moe", "inkling2-mini", "qwen3-8-27b", "gemma4-26b-moe", "qwen3-vl", "glm-5-3-flash"):
+    for m in ("qwen4-35b-moe", "inkling2-mini", "qwen3-8-27b", "gemma4-26b-moe", "qwen3-vl", "glm-5-3-flash",
+              "deepseek-4-1-flash"):
         assert _undeclared_in_harness(m) == ""
     assert _undeclared_in_harness("qwen3-6-35b-moe")
 
