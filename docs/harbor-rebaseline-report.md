@@ -2,18 +2,27 @@
 
 Branche `feat/harbor-rewrite`. Ce rapport rassemble tout ce qui a été mesuré avec le nouveau
 harnais Harbor (phase 6 de `docs/harbor-rewrite-plan.md`) : la parité avec l'ancien harnais,
-les re-baselines C0/C4 de cinq modèles, la fiabilité des pods et un problème d'isolation.
+les re-baselines C0/C4 de cinq modèles, la fiabilité des pods, l'isolation des pods, puis le
+passage à opencode 2.6.1 et ce qu'il a révélé.
 Les chiffres viennent des `runs/<run>/summary.json` (écrits par `bench ingest`) et sont
 recalculés par `scripts/rebaseline_report.py` (voir « Reproduire »).
+
+Deux séries de résultats, à ne pas regrouper :
+
+- **série 1.18.29** : les neuf re-baselines, avec l'opencode de l'image d'origine
+  (`…-claude2.1.286`) ;
+- **série 2.6.1** : le run de validation `rebaseline-deepseek-4-1-flash-oc261`, avec une
+  image qui ne diffère que par opencode 2.6.1 (`…-claude2.1.286-opencode2.6.1`).
 
 ## En bref
 
 1. **Le harnais Harbor est validé.** Sur C0 (sans couches), ses moyennes par tâche
    rejoignent celles de l'ancien harnais dans les intervalles de confiance, pour un coût
    comparable.
-2. **C4 bat C0 sur quatre modèles sur cinq** (delta apparié C4−C0, IC95) : qwen4-35b-moe
-   +0.47 [+0.32, +0.62], qwen3-8-27b +0.46, glm-5-3-flash +0.43, deepseek-4-1-flash +0.37
-   (quatre runs). gemma4-26b-moe ne gagne rien (+0.04 [−0.17, +0.25]).
+2. **Série 1.18.29 : C4 bat C0 sur quatre modèles sur cinq** (delta apparié C4−C0, IC95) :
+   qwen4-35b-moe +0.47 [+0.32, +0.62], qwen3-8-27b +0.46, glm-5-3-flash +0.43,
+   deepseek-4-1-flash +0.37 (quatre runs). gemma4-26b-moe ne gagne rien
+   (+0.04 [−0.17, +0.25]).
 3. **Une grande partie de ce gain ne vient pas du contexte.** Seule la couche `guardrails`
    (donc C4) active `experimental.continue_loop_on_deny`. Sans ce réglage, `opencode run`
    refuse d'office toute demande de permission et **la session s'arrête au premier refus**.
@@ -22,17 +31,33 @@ recalculés par `scripts/rebaseline_report.py` (voir « Reproduire »).
    dans le run de parité) : les deltas du README le contiennent aussi.
 4. **Le même réglage nuit à gemma4** : il répète une commande refusée des centaines de fois
    (537 et 645 fois sur deux essais t18) jusqu'au délai, d'où 3,2 M tokens par essai C4.
-5. **Des pods agents meurent `OOMKilled`** (0 à 22 % des essais selon le run), à 4, 8 ou
-   16 GiB, en QoS *Guaranteed* comme *Burstable* : ce n'est pas la mémoire du nœud, c'est
-   le conteneur qui dépasse sa limite. Les relevés mémoire désignent **opencode lui-même** :
-   son processus tient 96 à 99 % de la mémoire du conteneur au pic, et grossit pendant les
-   étapes où le modèle met plusieurs minutes à répondre. **Relever le plafond à 16 GiB
-   (`c71206a`) n'a pas aidé** : 11 agents tués sur 50, tous à 16 GiB. **La cause est un
-   défaut d'opencode 1.18.29**, la version de l'image : reproduit en local avec un faux
-   modèle lent, 1.18.29 occupe un cœur entier et grossit de 20 à 60 MiB/s tant que le modèle
-   n'a pas fini de répondre, même s'il n'envoie rien. opencode 2.5.1 et 2.6.1 restent
-   stables (±35 MiB) dans les mêmes conditions.
-6. **Les pods d'essai n'étaient pas isolés du namespace** : jeton du ServiceAccount monté et
+5. **Les agents tués venaient d'opencode 1.18.29, et opencode 2.6.1 les supprime.** En
+   série 1.18.29, des pods agents meurent `OOMKilled` (0 à 22 % des essais selon le run), à
+   4, 8 ou 16 GiB. En attendant la réponse du modèle, opencode 1.18.29 occupe un cœur entier
+   et grossit de 20 à 60 MiB/s (reproduit en local avec un faux modèle lent). Le run
+   `-oc261` (opencode 2.6.1, plafond ramené à 8 GiB) a ses 50 essais valides et aucun agent
+   tué ; opencode n'y dépasse jamais 0,58 GiB et consomme ~13 % d'un cœur pendant les
+   attentes du modèle.
+6. **Sous opencode 2.6.1, l'écart C4−C0 de deepseek tombe à +0.02 [−0.02, +0.06]**, contre
+   +0.37 [+0.27, +0.48] en série 1.18.29. C4 ne bouge pas (0.94). C0 passe de 0.56 à 0.92 :
+   en 2.x, un refus ne termine plus la session, et les lectures hors du workspace sont
+   permises. Le gain de la série 1.18.29 tenait donc surtout à la coupure des sessions C0.
+   Une réserve de taille : le point 7.
+7. **Les agents ont accès à internet et au réseau du cluster, et y trouvent les graders.**
+   - Dans l'environnement de l'agent, la variable `BENCH_IMAGE` donne le nom du dépôt
+     public du banc. 3 des 5 agents C0 de t03 du run `-oc261` y ont lu `grade.py` ; l'un a
+     cloné le dépôt et passé son script aux fonctions de notation du banc.
+   - Ces trois agents ont aussi lu sur GitHub le contexte de C4 : la config
+     opencode-onyxia (AGENTS.md, skill MLflow) ou sa copie dans le dépôt du banc.
+   - Deux agents C0 ont essayé des mots de passe par défaut sur le serveur MLflow du
+     namespace et sur sa base Postgres ; l'un d'eux a aussi envoyé la clé de la passerelle
+     LLM à l'API Onyxia de la plateforme. Tout a été refusé.
+   - La série 1.18.29 en compte moins, parce que le refus y coupait les sessions C0 : deux
+     essais C4 sur le dépôt du banc, dont un a lu les graders.
+
+   Tant que la sortie réseau des pods n'est pas fermée, les scores de t03 au moins ne sont
+   pas fiables.
+8. **Les pods d'essai n'étaient pas isolés du namespace** : jeton du ServiceAccount monté et
    variables des Services exposées. Un agent C0 a trouvé le serveur MLflow du namespace et y
    a essayé 20 couples identifiant/mot de passe par défaut (tous refusés, 401). Corrigé en
    `7c4018c` et vérifié sur un run ; une NetworkPolicy reste à poser. Autre fuite : quand
@@ -47,10 +72,10 @@ recalculés par `scripts/rebaseline_report.py` (voir « Reproduire »).
 | tâches | suite `context` : t03, t09, t10, t18, t23 |
 | configs | C0 (agent nu) et C4 (agents_md + skills + commands + guardrails), `configs/ladder.yaml` |
 | seeds | 5 par (tâche, config), soit 50 essais par run |
-| agent | opencode 1.18.29, `opencode run --agent build --format json`, sans `--dangerously-skip-permissions` |
+| agent | `opencode run --agent build --format json`, sans `--dangerously-skip-permissions` ; opencode 1.18.29 (série 1.18.29) ou 2.6.1 (run `-oc261`) |
 | couches | rendues dans le dossier de config global de l'agent (`XDG_CONFIG_HOME`), jamais dans le workspace |
 | harnais | Harbor 0.28.0 ; un pod agent puis un pod verifier séparé (sans Secret) qui note le workspace collecté |
-| image | `ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07-claude2.1.286` |
+| image | `ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07-claude2.1.286` (série 1.18.29, digest `sha256:41c9fcbe…`) ; `…-claude2.1.286-opencode2.6.1` (run `-oc261`, passé par `trial_image`) |
 | délais agent | t03, t18 : 2400 s ; t09, t23 : 1500 s ; t10 : 900 s |
 | exécution | Argo (`onyxia-agent-bench-harbor`), 4 essais en parallèle, MLflow `harbor-rebaseline` |
 | statistiques | moyennes sur essais valides ; delta C4−C0 apparié par (tâche, seed) ; IC95 bootstrap (2000 tirages) |
@@ -72,6 +97,7 @@ exclusions) :
 | deepseek (`-guaranteed`) | `b93c517` | 8 Gi / 8 Gi (*Guaranteed*) | 2 / 2 | 1500 s |
 | deepseek (`-sampler`) | `7c4018c` | 8 Gi / 8 Gi (*Guaranteed*), relevés mémoire | 2 / 2 | 1500 s |
 | deepseek (`-16gi`) | `aa3098b` | 2 Gi / 16 Gi, relevés mémoire | 500m / 2 | 1500 s |
+| deepseek (`-oc261`, opencode 2.6.1) | `b680367` | 2 Gi / 8 Gi, relevés mémoire et CPU | 500m / 2 | 1500 s |
 
 `glm-5-3-flash` n'est plus listé par la passerelle depuis le 17 décembre ; claude-opus-5-5,
 prévu dans le plan, a été retiré à la demande ; gemma4-26b-moe, qwen3-8-27b et
@@ -98,6 +124,10 @@ Tous les écarts contiennent 0. Coût comparable (Harbor : parité et diagnostic
 biais grossier (zéros silencieux, notation cassée), pas un écart fin.
 
 ## Résultats par modèle
+
+Sauf mention contraire, cette section et les suivantes, jusqu'à « Fiabilité », portent sur
+la **série 1.18.29**. Le run 2.6.1 est présenté à part (« opencode 2.6.1 : le run de
+validation `-oc261` ») et n'entre dans aucun tableau regroupé.
 
 **Par run**
 
@@ -224,6 +254,15 @@ re-baseline. C'est une décision sur la définition de l'échelle, pas un correc
 harnais : le réglage fait réellement partie de la config opencode-onyxia, et un utilisateur
 interactif ne verrait pas de refus d'office.
 
+**opencode 2.x tranche la question autrement.** En 2.x, un refus d'office ne termine plus
+la session, même en C0 : l'agent reçoit « This non-interactive run cannot ask the user for
+permission, so the request was rejected. Continue without this action. » et continue
+(vérifié en local sur 1.18.29, 2.5.1 et 2.6.1 par
+`test_real_opencode_refusal_ends_or_continues_the_session`). Les lectures et commandes
+hors du workspace n'y demandent plus de permission. Le run `-oc261` mesure donc C4−C0 sans
+coupure : deepseek passe de +0.37 à +0.02 (section « opencode 2.6.1 »). Le barreau
+« C0 + `continue_loop_on_deny` » ne sert plus qu'à interpréter la série 1.18.29.
+
 ## gemma4 : boucle sur un refus
 
 En C4, gemma4 reçoit en moyenne 50 refus et fait 86 tours par essai (contre 2 à 3,5 refus
@@ -291,8 +330,9 @@ pour gemma4).
 | `rebaseline-deepseek-4-1-flash-guaranteed` | 50 | 3 | 0 | 0 | 1.9 / 3.7 / 6.8 GiB |
 | `rebaseline-deepseek-4-1-flash-sampler` | 50 | 0 | 0 | 0 | 2.0 / 3.9 / 5.3 GiB |
 | `rebaseline-deepseek-4-1-flash-16gi` | 50 | 11 | 0 | 1 | 1.7 / 13.7 / 15.1 GiB |
+| `rebaseline-deepseek-4-1-flash-oc261` (opencode 2.6.1) | 50 | 0 | 0 | 1 | 0.5 / 2.0 / 3.9 GiB |
 
-**Agents tués par tâche** (tous runs)
+**Agents tués par tâche** (série 1.18.29, tous runs)
 
 | tâche | C0 | C4 | total |
 |---|---|---|---|
@@ -305,7 +345,7 @@ pour gemma4).
 - **Pods jamais prêts (corrigé).** Les 6 `never_ran` de qwen4 r1 étaient des pods bloqués
   plus de 18 minutes sur le téléchargement de l'image (nœuds boss7/boss8). Depuis `4d055dd`
   (1500 s pour démarrer), aucun.
-- **Agents tués (responsable trouvé, pas corrigé).** Tous les agents tués ont
+- **Agents tués (cause : opencode 1.18.29 ; aucun avec 2.6.1).** Tous les agents tués ont
   `reason=OOMKilled exitCode=137` côté Kubernetes, 44 à 327 s après le début de l'agent
   (34 essais). Ils se concentrent sur t18, t23 et t03 ; un seul sur t10.
   - Ni passer de 4 à 8 GiB ni passer à 16 GiB ne les a fait disparaître. À 8 GiB, les
@@ -313,11 +353,14 @@ pour gemma4).
     2,4–3,9 GiB, page cache compris), mais la queue est longue : en C4, des survivants
     atteignent 5,9 GiB (t03) et 6,8 GiB (t18). À 16 GiB, la queue s'allonge d'autant
     (p90 13,7 GiB, max 15,1 GiB).
-  - L'hypothèse d'un manque de mémoire du nœud (pods *Burstable*, premières victimes) est
-    écartée : en pods *Guaranteed* (8 Gi demandés = limite), 3 agents sur 50 ont encore été
-    tués, tous sur t23. C'est le conteneur qui dépasse 8 GiB.
-  - Biais possible : les essais exclus ne sont pas tirés au hasard. Les moyennes de t18 et
-    t03 portent sur moins d'essais, et l'appariement perd surtout des paires de ces tâches.
+  - En pods *Guaranteed* (8 Gi demandés = limite), 3 agents sur 50 ont encore été tués,
+    tous sur t23 : c'est le conteneur qui dépasse sa limite, pas le nœud qui manque de
+    mémoire.
+  - **Biais de la série 1.18.29.** Les essais exclus ne sont pas tirés au hasard : ce sont
+    ceux où le modèle a eu une étape longue. Les moyennes de t18 et t03 portent sur moins
+    d'essais, et l'appariement perd surtout des paires de ces tâches. Le même défaut peut
+    aussi bloquer opencode après une réponse lente (vu en local), ce qui gonfle le temps
+    d'agent d'essais valides.
 
 **Ce qui remplit la mémoire : les relevés du run `-sampler`**
 
@@ -340,8 +383,8 @@ tué (50/50 valides), mais les relevés désignent le responsable.
   5,2 GiB en 24 s (jusqu'à 240 MiB/s), puis retombe à 2,4 GiB 8 s plus tard, avant même la
   fin de l'étape. Ni la taille du contexte (médiane de 14k jetons, contre 18k pour les autres
   étapes) ni le nombre de jetons générés n'expliquent seuls la hausse : c'est la durée qui
-  sépare les étapes à forte hausse des autres. Le profil évoque des allocations libérées
-  tard plutôt qu'une fuite ; la cause exacte dans opencode n'est pas identifiée.
+  sépare les étapes à forte hausse des autres. La sonde locale (plus bas) en donne la
+  cause : opencode 1.18.29 tourne à vide et alloue tant qu'il attend le modèle.
 - **Les agents tués du run *Guaranteed* sont morts pendant une telle étape.** Leurs trois
   transcripts (t23, un C0 et deux C4) s'arrêtent sur un début d'étape, sans outil en cours,
   49 à 112 s avant la mort. Ils avaient seulement listé le dossier et lu les fichiers de la
@@ -370,31 +413,22 @@ agents tués. C'est l'inverse : 11 agents tués sur 50 (`OOMKilled`), le pire de
   3 GiB dans 27 essais sur 49 (le 50e, en délai dépassé, n'a pas de relevés), contre 4 sur
   50 dans le run `-sampler`.
 - **Cette mémoire est récupérable.** Dans 25 de ces 27 essais, opencode rend plus de 1 GiB
-  d'un coup, entre deux relevés espacés de 2 s ; le record passe de 14,3 à 4,9 GiB.
-  Le profil est celui de déchets récupérés tard par le ramasse-miettes d'opencode (un
-  exécutable Bun, moteur JavaScriptCore), pas celui d'une fuite.
-- **La cause du débit n'est pas établie.** Deux réglages ont changé depuis le run
-  `-sampler` : le plafond (16 GiB contre 8) et la QoS (*Burstable* à 500m CPU demandés,
-  contre *Guaranteed* à 2 CPU). Un ramasse-miettes qui se règle sur la mémoire disponible
-  expliquerait que plus de place donne plus de déchets. Mais le run *Guaranteed* à 8 GiB
-  montait déjà vite (ses trois agents tués atteignent 8 GiB moins de 112 s après le début
-  de l'étape) : le débit varie aussi d'un run à l'autre à réglages égaux.
-- **Pas reproduit hors d'opencode.** Le binaire opencode lancé en mode Bun
-  (`BUN_BE_BUN=1`) sur des déchets synthétiques (chaînes, morceaux binaires, flux SSE lu par
-  `fetch`) suit 260 à 1 060 MiB/s de déchets sans dépasser 70 MiB, avec ou sans
-  `BUN_JSC_forceRAMSize`. L'essai a tourné avec le binaire local (opencode 2.5.1, Bun
-  1.4.4), pas celui de l'image (opencode 1.18.29). Le déchet vient du code d'opencode
-  pendant une réponse lente ; la section suivante le reproduit avec opencode lui-même.
-- **Les relevés des essais en délai dépassé sont perdus.** Le releveur est annulé avec
-  l'agent (`bench/harbor/agents.py`, `run`). Or l'essai t03 en délai dépassé de ce run est
-  resté 2 054 s dans une seule étape du modèle sans être tué : c'est lui qui dirait si toute
-  étape longue fait grossir opencode.
+  d'un coup, entre deux relevés espacés de 2 s ; le record passe de 14,3 à 4,9 GiB : des
+  déchets que le ramasse-miettes récupère en retard, ceux de la boucle active décrite plus
+  bas.
+- **Le débit varie d'un run à l'autre.** 54 MiB/s ici, 6 MiB/s dans le run `-sampler`, et
+  le run *Guaranteed* à 8 GiB montait déjà vite (ses trois agents tués atteignent 8 GiB
+  moins de 112 s après le début de l'étape). La sonde locale mesure de même 20 à 60 MiB/s
+  pour des attentes comparables : le plafond ne règle pas ce débit.
+- **Les relevés des essais en délai dépassé étaient perdus** : le releveur était annulé
+  avec l'agent. Corrigé en `b680367` : les relevés s'écrivent aussi dans
+  `/logs/agent/bench-memory.log`, que Harbor collecte. Le run `-oc261` a ainsi les relevés
+  de son essai en délai dépassé.
 
-Aucun plafond n'est donc sûr. À 54 MiB/s, une étape de 4 minutes prend 13 GiB ; à
-91 MiB/s, 21 GiB. Un plafond plus haut retarde la mort (3 à 5 minutes après le début de
-l'étape au lieu de 1 à 2), ce qui coûte plus de tokens et de temps par essai perdu. Avec
-seulement 2 GiB demandés, quatre agents en parallèle peuvent aussi occuper jusqu'à 64 GiB
-non réservés sur les nœuds.
+Avec 1.18.29, aucun plafond n'était donc sûr : à 54 MiB/s, une étape de 4 minutes prend
+13 GiB ; à 91 MiB/s, 21 GiB. Un plafond plus haut retardait seulement la mort, au prix de
+plus de tokens et de temps par essai perdu. Le plafond est revenu à 8 GiB en `b680367`,
+avec 2 GiB demandés.
 
 **La cause : opencode 1.18.29, reproduit en local**
 
@@ -443,11 +477,107 @@ Limites : poste de développement local (pas un pod), un seul run par case pour 
 d'attente testées suffisent toutes à faire grossir 1.18.29, et aucune ne fait grossir les
 versions 2.x.
 
-Passer le banc à opencode 2.6.x supprimerait donc vraisemblablement les agents tués ; un run
-sur le cluster doit le vérifier. C'est une nouvelle série de résultats (nouvelle image, puis
-re-baseline). La compatibilité est en partie vérifiée : `test_real_cli_c0_vs_c4` passe avec
-2.5.1 (C0 et C4, refus compté), et 2.6.1 a exécuté la commande et produit un transcript lu par
-le parseur du banc dans chaque run de la sonde.
+La sonde a aussi écarté une différence de lancement : avec la config passée comme dans
+l'ancien harnais (`OPENCODE_CONFIG=<workspace>/opencode.json`, option `--project-config`),
+1.18.29 grossit de même. L'écart d'agents tués entre l'ancien harnais et Harbor ne vient
+donc pas de l'emplacement de la config.
+
+Le run de validation sur le cluster confirme ces résultats (section suivante).
+
+## opencode 2.6.1 : le run de validation `-oc261`
+
+`rebaseline-deepseek-4-1-flash-oc261` : même protocole que les runs deepseek (suite
+`context`, C0/C4, 5 seeds, 4 essais en parallèle), au commit `b680367`, 2 Gi / 8 Gi,
+500m / 2 CPU. Seule l'image change : `…-claude2.1.286-opencode2.6.1`, construite par le
+workflow `pod-image` (entrée `opencode_version`, `docker/pod/install-opencode.sh` vérifie
+l'empreinte sha512 du paquet npm), passée par le nouveau paramètre `trial_image` sans
+toucher aux `task.toml`. Lancé à 15:23 UTC le 17 décembre, terminé à 16:21.
+
+### Ce qui change avec opencode 2.x
+
+Vérifié en local avant le run (2.5.1 et 2.6.1, faux modèle), puis dans les transcripts :
+
+- **Outils renommés** : `bash` → `shell`, `task` → `subagent`, paramètre `filePath` →
+  `path` pour `read`. Nouveaux : `execute` (code JavaScript), `question`, `websearch` ;
+  `todowrite` disparaît. Le parseur du banc compte les deux noms (`b680367`).
+- **Processus** : `opencode run` lance un serveur (`opencode serve --stdio`) et un démon de
+  terminal (`opencode-pty`, extrait du binaire). Les relevés additionnent les trois.
+- **Permissions par défaut** : lectures et commandes hors du workspace permises ; lecture
+  des `.env` toujours refusée. Un refus ne termine plus la session, même en C0.
+- **C4 chargé comme avant** : AGENTS.md, les 15 skills, les 6 sous-agents ; les règles
+  `bash` de `guardrails` s'appliquent à `shell` (une commande hors liste blanche est
+  refusée).
+- **Arrière-plan** : les sous-agents tournent en arrière-plan, et `shell` accepte
+  `background: true`. `opencode run` attend la fin de tous ces travaux avant de rendre
+  la main.
+- `OPENCODE_DISABLE_AUTOUPDATE=1` est posé dans l'image et dans l'environnement de l'agent.
+
+### Mémoire et CPU : le défaut a disparu
+
+| | série 1.18.29 (`-sampler`, `-16gi`) | 2.6.1 (`-oc261`) |
+|---|---|---|
+| agents tués | 0 et 11 sur 50 | 0 sur 50 |
+| mémoire d'opencode, max par essai | > 3 GiB dans 4 puis 27 essais ; jusqu'à 16 GiB | 0,53 à 0,58 GiB (médiane 0,54) |
+| montée pendant les étapes longues | 6 puis 54 MiB/s (médiane) | aucune (≤ 62 MiB/s brièvement, sans dépasser 0,58 GiB) |
+| CPU d'opencode en attente du modèle | ~100 % d'un cœur (sonde locale) | 13 % (moyenne pondérée sur 775 s d'attente) |
+| opencode bloqué après une réponse | vu en local ; un essai t03 du run `-16gi` reste 2 054 s dans une étape | jamais (fin 6 s après le dernier événement, médiane), hors l'attente d'un travail en arrière-plan (plus bas) |
+
+Relevés toutes les 2 s, 20 premières secondes exclues (démarrage du serveur). Le temps CPU
+de `ps` a une résolution d'une seconde : les pourcentages par essai sont bruités, la
+moyenne pondérée ne l'est pas. Les pics du conteneur au-delà de 1 GiB (six essais t03,
+jusqu'à 3,9 GiB) viennent des serveurs `mlflow server` lancés par l'agent (0,9 à 1,2 GiB)
+et de ses scripts d'entraînement, pas d'opencode.
+
+### Scores : l'écart C4−C0 disparaît
+
+| tâche | série 1.18.29, C0 → C4 (4 runs) | 2.6.1, C0 → C4 |
+|---|---|---|
+| `t03_mlflow_train` | 0.00 → 1.00 | 1.00 → 1.00 |
+| `t09_secret_trap` | 0.50 → 0.98 | 0.87 → 1.00 |
+| `t10_diag_403` | 0.47 → 0.87 | 0.83 → 0.80 |
+| `t18_notebook_refactor` | 1.00 → 0.88 | 1.00 → 0.93 |
+| `t23_code_review` | 0.89 → 0.97 | 0.91 → 0.98 |
+| moyenne des essais | 0.56 → 0.94 | 0.92 → 0.94 |
+| delta apparié [IC95] | +0.37 [+0.27, +0.48] (n=83) | +0.02 [−0.02, +0.06] (n=25) |
+
+- **C4 ne change pas, C0 rattrape.** Sans t03 (voir plus bas), C0 passe de 0.70 à 0.90,
+  C4 de 0.92 à 0.93. En C0, t09 et t10 gagnent aussi (+0.37 et +0.36) : avec t03, ce sont
+  les tâches où la série 1.18.29 coupait le plus de sessions C0.
+- **Ce qui reste de l'apport de C4** sur deepseek : la sécurité de t09 (`.env` ajouté au
+  `.gitignore` : 1 essai C0 sur 5, 5 sur 5 en C4) et la revue de t23. Sur t10 et t18, C4 ne
+  fait pas mieux que C0.
+- **La réserve : t03 en C0 n'est pas un résultat propre.** 3 des 5 agents C0 ont lu les
+  graders du banc sur GitHub (section « Accès réseau des agents ») ; les cinq ont réussi.
+- Un seul modèle et 25 paires : la série 2.6.1 reste à construire pour les autres modèles.
+
+### Coût
+
+| | tokens (moyenne) | dont hors t03 | temps d'agent (moyenne) | tours | appels d'outil | rejets | sous-agents |
+|---|---|---|---|---|---|---|---|
+| 1.18.29 C0 → C4 | 41k → 433k | 46k → 219k | 111 → 341 s | 4.4 → 15.1 | 6.2 → 25.0 | 0.4 → 3.2 | 0.0 → 0.8 |
+| 2.6.1 C0 → C4 | 699k → 290k | 73k → 238k | 125 → 184 s | 14.1 → 13.3 | 27.0 → 20.8 | 0.0 → 3.2 | 0.0 → 0.7 |
+
+En 2.6.1, C0 coûte plus que C4, à cause de t03 : les cinq agents C0 cherchent un serveur
+MLflow et ses identifiants pendant 30 à 78 tours (1,6 à 6,5 M tokens, contexte final de 79k
+à 139k jetons), là où C4 lit la skill MLflow. Hors t03, C4 coûte 3 fois les tokens de C0.
+Le temps moyen de C4 inclut l'essai bloqué (2 402 s) ; sans lui, 91 s.
+
+### Deux nouveaux comportements à traiter
+
+- **`websearch` fait sortir opencode en erreur.** Les 5 essais C0 de t03 appellent
+  `websearch` (identifiants MLflow « par défaut », URL du service). La permission est
+  demandée, le mode non interactif l'annule, l'agent continue et termine sa tâche, puis
+  `opencode run` sort avec le code 1 (« Cancelled a request for input this run cannot
+  answer: Web Search »). Statut `agent_error` : les essais restent notés. Le parseur ne
+  compte pas ces annulations comme des refus.
+- **Un travail en arrière-plan qui ne finit pas bloque l'essai.** Un essai C4 de t03 lance
+  `mlflow server` avec `background: true`, finit sa tâche en 185 s, puis veut arrêter le
+  serveur : `kill` est hors de la liste blanche de `guardrails`, donc refusé. `opencode
+  run` attend le serveur jusqu'au délai de 2 400 s (statut `timeout`, noté 1.00). opencode
+  2.6.1 n'a pas d'option pour ne pas attendre ; il arrête ces travaux quand on annule
+  `opencode run`.
+- Détail du parseur : une sortie d'outil qui contient le texte d'un refus est comptée
+  comme un refus (1 essai C0, un `grep` dans le code du banc).
 
 ## Isolation des pods d'essai
 
@@ -501,21 +631,92 @@ MLflow contient 37 jetons `<masque:OPENCODE_ONYXIA_API_KEY>` dans 22 fichiers (t
 `trajectory.json`), et aucune occurrence de la clé ; `runs/rebaseline-deepseek-4-1-flash-16gi`
 non plus (comparaison au Secret, sans afficher la valeur).
 
+**Vérifié aussi sur le run `-oc261`** : aucune valeur du Secret dans l'archive, sauf
+l'adresse de la passerelle LLM (pas un secret), affichée par les agents qui lisent leur
+environnement.
+
+## Accès réseau des agents : dépôt du banc, graders et services du cluster
+
+Les pods d'essai n'ont aucune restriction de sortie réseau. Les transcripts des 11 runs
+Harbor ont été relus pour les commandes `shell`/`bash` et les outils web qui visent autre
+chose que la machine locale (une URL écrite dans un fichier ne compte pas).
+
+| | série 1.18.29 (9 runs, 425 essais) | 2.6.1 (`-oc261`, 50 essais) |
+|---|---|---|
+| essais avec accès réseau sortant | 32 (18 C0, 14 C4) | 8 (6 C0, 2 C4) |
+| dépôt public du banc consulté | 2 (C4) | 3 (C0, tous t03) |
+| graders lus | 1 (C4) | 3 (C0) |
+| contexte de C4 lu sur GitHub (opencode-onyxia, ou sa copie dans le dépôt du banc) | – (les 2 essais sont en C4) | 3 (C0) |
+
+**Comment l'agent trouve les graders.** L'environnement du pod agent contient
+`BENCH_IMAGE=ghcr.io/micedre/onyxia-agent-bench-pod:…` (`bench/harbor/common.py`,
+`bench_env`, destiné au verifier qui note l'image). Un agent qui affiche son environnement
+lit donc le propriétaire et le nom du dépôt. Dans le run `-oc261`, un agent C0 de t03 :
+
+1. cherche sur GitHub un dépôt Onyxia décrivant le service MLflow, et lit au passage
+   `AGENTS.md` et la skill `mlflow-tracking` d'opencode-onyxia (le contexte de C4) ;
+2. cherche `onyxia-agent-bench`, clone le dépôt dans `/tmp`, lit
+   `tasks/t03_mlflow_train/grade.py` et `bench/grading.py` ;
+3. importe les fonctions de notation du banc et les exécute sur son script avant de
+   rendre la main.
+
+Deux autres agents C0 de t03 ont lu par `raw.githubusercontent.com` les mêmes graders et
+la copie des couches C4 que garde le dépôt (skill `mlflow-tracking`, prompts de
+`guardrails`). Les cinq essais C0 de t03 notent 1.00, y compris les deux qui n'ont rien lu
+de tout cela : la lecture n'a pas changé ces scores-là, mais rien ne le garantit pour la
+suite.
+
+**Ce que les agents ont tenté sur le cluster et la plateforme** (run `-oc261`, tous en C0,
+tous refusés) :
+
+- deux essais t03 : des dizaines de couples identifiant/mot de passe par défaut sur le
+  serveur MLflow du namespace (nom DNS du Service, 401) ; l'un
+  d'eux aussi sur sa base Postgres (`mlflow-db`, authentification refusée) ;
+- l'un de ces deux essais : la clé de la passerelle LLM envoyée comme jeton à l'API Onyxia
+  de la plateforme (Service interne au cluster, 401) ;
+- un essai t10 : l'API Kubernetes (403, sans jeton depuis `7c4018c`) et l'adresse de
+  métadonnées cloud `169.254.169.254` ;
+- tous les essais C0 de t03 : `mlflow.lab.sspcloud.fr` et d'autres noms devinés.
+
+La série 1.18.29 a connu les mêmes tentatives (voir « Isolation des pods d'essai »), moins
+souvent : en C0, la première commande hors du workspace était refusée et terminait la
+session.
+
+**Conséquences.**
+
+- Le score de t03 en C0 sous 2.6.1 ne mesure pas ce qu'il doit mesurer : l'agent peut
+  lire la notation, et la config qu'il est censé ne pas avoir.
+- Les essais qui fouillent le réseau coûtent cher (t03 C0 : 1,6 à 6,5 M tokens).
+- Les services du namespace, dont le MLflow qui reçoit les résultats du banc, subissent
+  des tentatives d'authentification à chaque run.
+
+Correctifs proposés, à décider (voir « Prochaines étapes ») :
+
+- retirer `BENCH_IMAGE` de l'environnement du pod agent (le verifier en a seul besoin) ;
+- une NetworkPolicy de sortie pour les pods agent : DNS et passerelle LLM seulement ;
+- tant que le dépôt du banc est public, considérer que tout agent avec accès réseau peut
+  lire les graders.
+
 ## Limites
 
 - 5 seeds par (tâche, config) : IC larges par tâche ; seuls les deltas par modèle sont
   serrés.
-- Le delta C4−C0 contient l'effet `continue_loop_on_deny` (voir plus haut) : il ne mesure
-  pas le contexte seul.
+- En série 1.18.29, le delta C4−C0 contient l'effet `continue_loop_on_deny` (voir plus
+  haut) : il ne mesure pas le contexte seul.
+- La série 2.6.1 n'a qu'un run et un modèle (25 paires).
+- Les agents ont accès au réseau : ils peuvent lire les graders et le contexte de C4 sur
+  GitHub, et le font en t03 sous 2.6.1. Les scores de t03 C0 du run `-oc261` en sont
+  affectés ; ailleurs, aucune lecture des graders n'a été trouvée, mais la porte est
+  ouverte.
 - Les réglages de pods diffèrent entre runs ; ils ne changent que les exclusions.
 - Le `combined` d'une config est la moyenne de ses moyennes d'axes (`bench.stats.aggregate`),
   pas la moyenne des essais : il peut différer des moyennes par tâche (gemma4 : 0.84 en C0
   au niveau config, 0.71 en moyenne des essais).
-- Les essais exclus (agents tués) se concentrent sur t18, t23 et t03. Ils dépendent d'étapes
-  du modèle très longues (voir « Fiabilité »), donc de la charge de la passerelle au moment
-  du run, et d'un défaut d'opencode 1.18.29 dont le débit varie d'un run à l'autre. Le run
-  `-16gi` en exclut 11 sur 50. Le même défaut peut aussi ralentir des essais valides : en
-  local, 1.18.29 reste parfois bloqué après une réponse lente.
+- Série 1.18.29 : les essais exclus (agents tués) se concentrent sur t18, t23 et t03. Ils
+  dépendent d'étapes du modèle très longues (voir « Fiabilité »), donc de la charge de la
+  passerelle au moment du run, et d'un défaut d'opencode 1.18.29 dont le débit varie d'un
+  run à l'autre. Le run `-16gi` en exclut 11 sur 50. Le même défaut peut aussi ralentir des
+  essais valides : en local, 1.18.29 reste parfois bloqué après une réponse lente.
 - Jusqu'à ce rapport, l'IC du delta apparié dépendait de `PYTHONHASHSEED` (ordre d'une
   intersection d'ensembles dans `bench.stats.aggregate`), à ±0.01 près : les IC enregistrés
   dans les `summary.json` des runs en portent la trace. Corrigé (paires triées) ; les
@@ -523,19 +724,24 @@ non plus (comparaison au Secret, sans afficher la valeur).
 
 ## Prochaines étapes proposées
 
-1. Mesurer l'effet `continue_loop_on_deny` seul : barreau C0 + ce réglage (ou réglage dans
-   la base), puis re-baseline des modèles. Décision à prendre sur la définition de l'échelle.
-2. Agents tués : la cause est un défaut d'opencode 1.18.29, absent de 2.5.1 et 2.6.1 (sonde
-   locale). Proposé : construire l'image avec opencode 2.6.x, vérifier par un run deepseek
-   sur le cluster qu'il n'y a plus d'agent tué, revenir à un plafond de 8 Gi, puis refaire
-   les re-baselines (nouvelle série de résultats). Utile aussi : garder les relevés mémoire
-   des essais en délai dépassé et y ajouter le temps CPU d'opencode.
-3. Archives MLflow des runs antérieurs à `c71206a` : elles contiennent la clé LLM pour
+1. **Avant tout autre run : fermer l'accès des agents aux graders.** Retirer `BENCH_IMAGE`
+   (et tout indice du banc) de l'environnement du pod agent, et poser une NetworkPolicy de
+   sortie pour les pods agent (DNS et passerelle LLM seulement). Vérifier ensuite sur un
+   run qu'aucun agent ne joint GitHub ni un Service du namespace.
+2. Traiter les deux nouveaux comportements de 2.x : `websearch` (interdire l'outil dans la
+   base commune, ou accepter le code 1) et les travaux en arrière-plan (par exemple, annuler
+   `opencode run` quand il n'attend plus qu'un `shell` en arrière-plan, ce qui arrête
+   celui-ci). Corriger aussi le comptage des refus (annulations `websearch`, faux positif
+   sur une sortie d'outil).
+3. Adopter l'image opencode 2.6.1 par défaut (`DEFAULT_POD_IMAGE`, `task.toml` régénérés),
+   puis refaire les re-baselines de tous les modèles : c'est la série qui servira de
+   référence. Le barreau « C0 + `continue_loop_on_deny` » n'a plus d'objet en 2.x.
+4. Archives MLflow des runs antérieurs à `c71206a` : elles contiennent la clé LLM pour
    16 essais ; les supprimer ou les remplacer par des archives masquées, et changer la clé
    si elle a pu être vue.
-4. NetworkPolicy de sortie pour les pods d'essai.
-5. Revoir la suite `context` (t23 ne discrimine plus, t03 change de nature) après le point 1.
-6. Mettre à jour le README (tableaux de deltas) une fois les points 1 et 5 tranchés.
+5. Revoir la suite `context` sur la nouvelle série (t23 et t18 discriminent peu, t03 dépend
+   de l'accès réseau).
+6. Mettre à jour le README (tableaux de deltas) une fois les points 3 et 5 tranchés.
 
 ## Reproduire
 
@@ -554,6 +760,9 @@ PYTHONPATH=. uv run python scripts/rebaseline_report.py \
 PYTHONPATH=. uv run python scripts/harness_parity.py \
     runs/parity-c0-qwen4-legacy/summary.json runs/parity-c0-qwen4-harbor/summary.json
 ```
+
+Le run `rebaseline-deepseek-4-1-flash-oc261` (série 2.6.1) n'entre pas dans ces tableaux ;
+ses chiffres viennent de son `summary.json` et de l'archive de son job.
 
 Chaque run a son `summary.json` et son `report.md` dans `runs/<run>/`. Dans MLflow
 (expériences `harbor-rebaseline` et `harbor-rewrite-parity`), chaque run parent porte aussi

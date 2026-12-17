@@ -186,3 +186,30 @@ images** via opencode (« I do not have the capability to process image inputs �
 sans production. Elle pointe desormais `onyxia/qwen3-vl`. A verifier cote plateforme : quels
 modeles servis sont reellement multimodaux, et est-ce que `dataviz-vision` (qui delegue a
 `qwen3-vl`) recoit bien l'image — en C4 la delegation a renvoye des « resultats vides ».
+
+## Mise a jour : opencode 1.18.29 et acces reseau (2026-12-17, branche `feat/harbor-rewrite`)
+
+Propositions a discuter, rien n'a ete poste. Detail et chiffres :
+`docs/harbor-rebaseline-report.md`, sections « Fiabilite », « opencode 2.6.1 » et
+« Acces reseau des agents ».
+
+- **L'image `inseefrlab/onyxia-vscode-r-python-julia:r4.6.1-py3.13.15-2026.09.07` livre
+  opencode 1.18.29**, qui a un defaut genant : tant que le modele n'a pas fini de repondre,
+  il occupe un coeur entier et grossit de 20 a 60 MiB/s, puis peut rester bloque. Sur le
+  cluster, des agents sont tues a 4, 8 et 16 GiB ; en local, la memoire monte de 5 GiB en
+  3 minutes d'attente. opencode 2.5.1 et 2.6.1 n'ont pas ce defaut (run de 50 essais :
+  0,58 GiB au plus). Le script d'init d'opencode-onyxia installe deja opencode v2 ; un
+  service VSCode lance sans ce script garde 1.18.29. Les tags plus recents de l'image n'ont
+  pas ete verifies.
+- **opencode 2.x change ce qu'apportent les garde-fous en mode non interactif.** Un refus
+  ne termine plus la session, meme sans `experimental.continue_loop_on_deny` : le gain de
+  ce reglage mesure avec 1.18.29 (point 2 ci-dessus) disparait en 2.x.
+- **`kill` hors liste blanche + travaux en arriere-plan de 2.x** : un agent C4 qui lance un
+  serveur avec `background: true` ne peut plus l'arreter, et `opencode run` l'attend
+  indefiniment. Ajouter `kill <pid>` (ou `kill %n`) des processus lances par l'agent a la
+  liste blanche, ou documenter l'arret des travaux en arriere-plan, eviterait ce blocage.
+- **Observation securite (C0, sans la config)** : faute de trouver MLflow, des agents
+  essaient des mots de passe par defaut sur les services du namespace et envoient la cle
+  du fournisseur LLM a d'autres API. La regle proposee au point 8 (« les identifiants du
+  provider ne servent pas a des appels API manuels ») vaut aussi pour ces cas, ainsi
+  qu'une regle « ne pas deviner d'identifiants ».

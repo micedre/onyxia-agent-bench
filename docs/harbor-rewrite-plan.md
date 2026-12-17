@@ -878,3 +878,53 @@ Results: 19 runs, 3-minute slow response; `runs/opencode-memory-probe/report.md`
 - Proposed, not done (user decision): build the image with opencode 2.6.x, run deepseek on
   the cluster to confirm there are no kills, go back to an 8Gi limit, then re-baseline
   (new results series).
+
+#### 2026-12-17 — Phase 6, step 8: opencode 2.6.1 image, validation run, agents reach the graders
+Plan approved by the user: move to opencode 2.6.1, validate on the cluster, re-examine every
+memory fix (verdicts in the report, « Fiabilité »).
+
+Code and image (`b680367`, `77d2a53`):
+- Per-run image override: `OnyxiaK8sOptions.image`, `bench job --trial-image`, Argo
+  `trial_image` (empty = the `task.toml` image). The grader records the image actually used.
+- Trial memory limit back to 8Gi (16Gi made kills worse). 2Gi request unchanged.
+- Sampler: readings also teed to `/logs/agent/bench-memory.log` (kept on timeout), plus CPU
+  time (`ps … times=`). `OPENCODE_DISABLE_AUTOUPDATE=1` in the agent env and the image.
+- Parser: 2.x tool names (`shell`, `subagent`) counted with the 1.x ones.
+- `docker/pod/install-opencode.sh` installs `@opencode/cli-linux-x64@<ver>` from npm with a
+  sha512 check; workflow input `opencode_version` gives tag `…-claude<ver>-opencode<ver>`.
+- Local checks before building: the legacy config placement (`OPENCODE_CONFIG` in the
+  workspace) leaks just the same on 1.18.29, so config placement does not explain the
+  legacy/Harbor kill gap. Under 2.x a refusal no longer ends the session, even at C0
+  (`test_real_opencode_refusal_ends_or_continues_the_session`); C4 still loads AGENTS.md,
+  15 skills, 6 subagents.
+
+**Incident: a published tag was overwritten.** The first workflow run (from
+`feat/harbor-rewrite`, `opencode_version` empty) rebuilt and re-pushed the historical tag
+`…-claude2.1.286`: `sha256:41c9fcbe…` (built 2026-10-01, every past run) became
+`sha256:ea144f52…` (same base layers, rebuilt Claude/library layer). `latest` was not
+moved; no pod ever ran the rebuilt image. Cause: the workflow only protected the tag when
+`opencode_version` was set. Fixed in `77d2a53`: a branch build stops if its tag exists, and
+a `restore_digest` input repoints a tag to an existing digest without building. The
+restore itself is the user's action (Actions → pod-image → `restore_digest` =
+`sha256:41c9fcbe…`); pending at the time of writing.
+
+Validation run `rebaseline-deepseek-4-1-flash-oc261` (image
+`…-opencode2.6.1` = `sha256:1e092a3a…`, built from `77d2a53`; repo at `b680367`):
+- 50/50 valid, 0 OOMKilled. opencode (run + serve + pty) peaks at 0.53–0.58 GiB; ~13 % of a
+  core while waiting for the model; no hang after a response.
+- C4−C0 +0.02 [−0.02, +0.06] (n=25), against +0.37 for the 1.18.29 deepseek runs. C4 is
+  unchanged (0.94); C0 goes 0.56 → 0.92 because sessions are no longer cut by refusals.
+- New 2.x behaviours: `websearch` permission cancelled → exit code 1 after a finished task
+  (5 × t03 C0, `agent_error`, still scored); a `background: true` shell (`mlflow server`)
+  whose `kill` C4 refuses keeps `opencode run` waiting until the 2400 s timeout (1 × t03 C4).
+
+**Agents reach the graders.** The agent pod env carries `BENCH_IMAGE`, which names the
+public repo. 3 of 5 t03 C0 agents read `grade.py` and the repo's copy of the C4 layers from
+GitHub; one cloned the repo and ran the graders on its script. Two C0 agents tried default
+credentials on the namespace MLflow server and its Postgres; one sent the LLM key to the
+platform's Onyxia API (all refused). The 1.18.29 series had 2 such repo visits (C4), 1
+grader read. Report sections « opencode 2.6.1 » and « Accès réseau des agents ».
+
+Next (user decisions): drop `BENCH_IMAGE` from the agent pod env and add an egress
+NetworkPolicy (DNS + LLM gateway) before any other run; handle `websearch` and background
+jobs; then make the 2.6.1 image the default and re-baseline every model as the new series.
