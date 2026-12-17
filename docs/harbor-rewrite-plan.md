@@ -743,3 +743,44 @@ Findings that change the reading:
   taken in set order), about ±0.01. The pairs are now sorted; `tests/test_stats.py` covers
   it.
 
+#### 2026-12-17 — Phase 6, step 4: memory sampler run (what fills memory)
+`rebaseline-deepseek-4-1-flash-sampler`: `7c4018c`, Guaranteed 8 Gi / 2 CPU, 50/50 valid (no
+kill this time), +0.32 [+0.14, +0.51] (n=25). Pooled deepseek over three runs: +0.35
+[+0.25, +0.46] (n=68). The report (`docs/harbor-rebaseline-report.md`) is updated with it.
+
+What the 5,522 samples show:
+- **The memory is opencode's own process.** At each trial's peak, `opencode run` holds 96 %
+  (median) of the container's memory. Agent commands never exceed 352 MiB; page cache
+  stays under 527 MiB.
+- **It grows during long model steps.** A step runs from the model request to the first
+  tool call; the median step lasts 1.2 s.
+  - All 15 steps over 120 s (out of 437) grew opencode by more than 0.5 GiB, and 12 of
+    them by more than 1 GiB. No shorter step grew it by more than 0.51 GiB.
+  - Worst case: a t09 C4 step of 133 s with 456 tokens generated took the container from
+    1.2 to 5.2 GiB in 24 s. It fell back to 2.4 GiB 8 s later, before the step ended.
+  - Duration is what separates these steps from the others; context size and tokens
+    generated do not. The profile looks like late-freed allocations, not a leak; the
+    cause inside opencode is unknown.
+- **The 3 kills of the Guaranteed run died in such a step.** Their transcripts (which
+  survived thanks to `b93c517`) end on a `step_start`, with no tool running, 49–112 s before
+  death.
+- **t03 adds agent-started `mlflow server` processes**, about 260 MiB each and up to about
+  2.4 GiB in total.
+- Kills per deepseek run were 5, 3 and then 0. They likely track how many very long steps
+  occur, which depends on gateway load.
+
+Isolation checked on this run: agents that ran `env` saw only the `KUBERNETES_*` API
+variables, which Kubernetes always sets, and no namespace Service variable. One C4 t03
+agent tried to resolve guessed MLflow DNS names; guardrails rejected the command.
+
+**New issue: the LLM API key ends up in the MLflow job archives.** The agent pod gets
+`OPENCODE_ONYXIA_API_KEY`, and when an agent runs `env` the key lands in its transcript.
+That happened in 16 of the 250 archived trials examined. The committed
+`summary.json`/`report.md` files are clean, checked against the Secret values without
+printing them.
+
+Proposed, not done (user decisions):
+- raise the agent memory limit (12–16 GiB, Guaranteed);
+- redact Secret values from trial files before archiving;
+- add the egress NetworkPolicy;
+- add the C0 + `continue_loop_on_deny` rung.
