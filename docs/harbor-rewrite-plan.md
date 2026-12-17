@@ -702,3 +702,44 @@ Why the qwen4 r1 trials failed, and what `4d055dd` changed:
   - Stream the transcript back through `exec`, as the legacy driver did, so that a killed
     trial keeps its partial log.
 
+#### 2026-12-17 — Phase 6, step 3: full report, and what changes the reading
+Full write-up, in French like the README: **`docs/harbor-rebaseline-report.md`**. Tables come
+from `scripts/rebaseline_report.py` over the committed `runs/rebaseline-*/summary.json`
+(parity runs also committed under `runs/`).
+
+New runs:
+- `rebaseline-deepseek-4-1-flash`: `25df431`, 2/8 GiB, 45/50 valid, +0.29 [+0.14, +0.46].
+- `rebaseline-deepseek-4-1-flash-guaranteed`: `b93c517`, Guaranteed 8 Gi / 2 CPU, 47/50
+  valid, +0.44 [+0.24, +0.65].
+- Pooled deepseek: +0.37 [+0.24, +0.50] (n=43).
+
+Findings that change the reading:
+- **`continue_loop_on_deny`.** It is set only by the `guardrails` layer (C4). Without it,
+  `opencode run` auto-rejects every `ask` permission (external_directory, `.env` reads),
+  and the session ends at the first rejection.
+  - Checked on the qwen4 r1 transcripts: 9/9 C0 runs with a rejection stop there; 17/17 C4
+    runs continue.
+  - 51 of 159 valid C0 trials are cut this way and score about 0 (non-cut C0 trials score
+    0.78–0.86). That is 26/30 C0 trials on t03 and 17/35 on t09.
+  - The legacy parity run has it too: 11/25.
+  - Much of C4−C0 is therefore not context. The proposed next experiment is a C0 rung with
+    `continue_loop_on_deny`. That is a decision on the ladder's definition, left to the user.
+- **gemma4 at C4** repeats a rejected command hundreds of times (537 and 645 on two t18
+  trials) until timeout.
+- **OOM kills are not node pressure.** With Guaranteed pods, 3 of 50 agents were still
+  `OOMKilled`, all on t23. The container exceeds 8 GiB; surviving C4 trials reach
+  5.9–6.8 GiB.
+  - `7c4018c` adds a 2 s memory sampler that is streamed through its own exec and survives
+    the kill.
+  - Run `rebaseline-deepseek-4-1-flash-sampler` (workflow `…-krpnt`, launched 07:44 UTC) is
+    collecting the samples.
+- **Isolation.** Trial pods had the default ServiceAccount token and the namespace's
+  Service env vars.
+  - One C0 agent found the namespace MLflow server that way and tried 20 default
+    user/password pairs (all 401).
+  - `7c4018c`: `automountServiceAccountToken: false`, `enableServiceLinks: false`.
+  - A NetworkPolicy for trial-pod egress is still to do.
+- **`bench.stats.aggregate`.** The paired-delta CI depended on `PYTHONHASHSEED` (pairs
+  taken in set order), about ±0.01. The pairs are now sorted; `tests/test_stats.py` covers
+  it.
+
