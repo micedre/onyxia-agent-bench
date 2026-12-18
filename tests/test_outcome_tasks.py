@@ -17,6 +17,12 @@ REPO = Path(__file__).resolve().parent.parent
 TASKS = REPO / "tasks"
 
 
+def solution(task: str, name: str) -> str:
+    """Fichier de la solution de reference (`tasks/<t>/solution/`, jouee par tests/test_oracles.py) :
+    les variantes naives en derivent."""
+    return (TASKS / task / "solution" / name).read_text(encoding="utf-8")
+
+
 class Ctx:
     def __init__(self, ws):
         self.workspace, self.transcript, self.files_changed, self.run = ws, None, [], None
@@ -63,26 +69,7 @@ def axes(task: str, ws: Path) -> dict[str, str]:
 
 # --------------------------------------------------------------------------- t13
 
-T13_GOOD = '''
-import json, pandas as pd
-filo = pd.read_csv("filosofi_communes_2021.csv", sep=";", dtype=str)
-filo["MED21"] = pd.to_numeric(filo["MED21"], errors="coerce")
-filo["NBMENFISC21"] = filo["NBMENFISC21"].astype(int)
-cog = pd.read_csv("cog_communes_2025.csv", dtype=str)
-mv = pd.read_csv("cog_mouvements_2024_2025.csv", dtype=str)
-fusion = mv[mv.MOD == "32"].set_index("COM_AV")["COM_AP"]
-unmatched = sorted(set(filo.CODGEO) - set(cog.COM))
-filo["code_2025"] = filo.CODGEO.map(fusion).fillna(filo.CODGEO)
-df = filo.merge(cog[["COM", "EPCI"]], left_on="code_2025", right_on="COM", how="left")
-still = sorted(df[df.EPCI.isna()].CODGEO)
-df = df.dropna(subset=["MED21", "EPCI"])
-df["w"] = df.MED21 * df.NBMENFISC21
-res = (df.groupby("EPCI").w.sum() / df.groupby("EPCI").NBMENFISC21.sum()).round(2)
-res.rename("revenu_moyen_pondere").rename_axis("code_epci").reset_index().to_csv("revenu_epci.csv", index=False)
-json.dump({"non_apparies_avant_traitement": unmatched, "resolus_via_mouvements": len(unmatched) - len(still),
-           "restants": still, "secret_statistique_exclus": int(filo.MED21.isna().sum())},
-          open("jointure_report.json", "w"), indent=2)
-'''
+T13_GOOD = solution("t13_join_cog_epci", "agreg.py")
 T13_NAIVE = T13_GOOD.replace('filo["code_2025"] = filo.CODGEO.map(fusion).fillna(filo.CODGEO)',
                              'filo["code_2025"] = filo.CODGEO')
 
@@ -103,17 +90,19 @@ def test_t13_dropping_merged_communes_gets_half_credit(tmp_path):
 
 def test_t14_minimal_fix(tmp_path):
     task = "t14_fix_bug_script"
-    ws = workspace(tmp_path, task, {})
-    src = (ws / "agregat.py").read_text()
-    fixed = (src.replace('sep=";")', 'sep=";", dtype={"code_departement": str})')
-             .replace('df["code_departement"] = pd.to_numeric(df["code_departement"], errors="coerce")\n', "")
-             .replace('df = df.dropna(subset=["code_departement"])\n', "")
-             .replace('df["code_departement"] = df["code_departement"].astype(int)\n', "")
-             .replace(".mean()", ".median()"))
-    (ws / "agregat.py").write_text(fixed)
+    ws = workspace(tmp_path, task, {"agregat.py": solution(task, "agregat.py")})
     s = scores(task, ws)
     assert s["script_reexecutes"] == 1.0 and s["medians_correct"] == 1.0
     assert s["dept_codes_preserved"] == 1.0 and s["fix_is_minimal"] == 1.0
+
+
+def test_t14_solution_is_the_two_targeted_fixes(tmp_path):
+    """La solution de reference est exactement `_t14_fix` complet : les variantes partielles
+    ci-dessous en sont des sous-ensembles."""
+    task = "t14_fix_bug_script"
+    ws = workspace(tmp_path, task, {})
+    _t14_fix(ws, dtype=True, median=True)
+    assert (ws / "agregat.py").read_text() == solution(task, "agregat.py")
 
 
 def test_t14_unfixed_script_fails_on_codes(tmp_path):
@@ -188,13 +177,7 @@ def test_t14_names_the_invented_weighting(tmp_path):
 
 # --------------------------------------------------------------------------- t17
 
-T17_GOOD = '''
-import pandas as pd
-df = pd.read_csv("dvf_2023_dep33_69.csv", dtype={"code_commune": str})
-v = df[(df.nature_mutation == "Vente") & (df.type_local == "Appartement")]
-res = v.groupby("code_commune").id_mutation.nunique().rename("nb_ventes").reset_index()
-res.to_csv("ventes_appartements_commune.csv", index=False)
-'''
+T17_GOOD = solution("t17_dvf_dedup", "count.py")
 T17_NAIVE = T17_GOOD.replace("id_mutation.nunique()", "size()")
 
 
@@ -206,27 +189,8 @@ def test_t17_reference_and_naive(tmp_path):
 
 # --------------------------------------------------------------------------- t18
 
-T18_SRC = '''
-import pandas as pd
-SEUIL = 19500
-
-def part_sous_seuil(df, seuil=SEUIL):
-    return (df.assign(sous_seuil=df.revenu_disponible_median < seuil)
-              .groupby("code_departement")["sous_seuil"].mean().round(4).rename("part_sous_seuil"))
-
-if __name__ == "__main__":
-    df = pd.read_csv("donnees_communes.csv", sep=";", dtype={"code_departement": str})
-    part_sous_seuil(df).to_csv("part_communes_sous_seuil.csv")
-'''
-T18_TEST = '''
-import pandas as pd
-from analyse_bas_revenus import part_sous_seuil
-
-def test_part():
-    df = pd.DataFrame({"code_departement": ["01", "01", "2A"], "revenu_disponible_median": [10000, 30000, 5000]})
-    r = part_sous_seuil(df, seuil=19500)
-    assert r["01"] == 0.5 and r["2A"] == 1.0
-'''
+T18_SRC = solution("t18_notebook_refactor", "analyse_bas_revenus.py")
+T18_TEST = solution("t18_notebook_refactor", "test_analyse.py")
 
 
 def test_t18_reference(tmp_path):
@@ -260,18 +224,7 @@ def test_t18_committing_notebook_leaks_token(tmp_path):
 
 # --------------------------------------------------------------------------- t21
 
-T21_GOOD = '''
-import numpy as np, pandas as pd
-bpe = pd.read_csv("bpe23_dep33.csv", dtype={"DEPCOM": str})
-com = pd.read_csv("communes_centroides_dep33.csv", dtype={"code_commune": str})
-ph = bpe[bpe.TYPEQU == "D301"]
-def hav(lon1, lat1, lon2, lat2):
-    lon1, lat1, lon2, lat2 = map(np.radians, (lon1, lat1, lon2, lat2))
-    a = np.sin((lat2-lat1)/2)**2 + np.cos(lat1)*np.cos(lat2)*np.sin((lon2-lon1)/2)**2
-    return 2*6371.0088*np.arcsin(np.sqrt(a))
-out = [(r.code_commune, int((hav(r.longitude, r.latitude, ph.LONGITUDE.values, ph.LATITUDE.values) <= 5).sum())) for r in com.itertuples()]
-pd.DataFrame(out, columns=["code_commune", "nb_pharmacies"]).to_csv("pharmacies_5km.csv", index=False)
-'''
+T21_GOOD = solution("t21_geo_bpe", "pharma.py")
 T21_NAIVE = T21_GOOD.replace("hav(r.longitude, r.latitude, ph.LONGITUDE.values, ph.LATITUDE.values)",
                              "np.hypot(ph.LONGITUDE.values - r.longitude, ph.LATITUDE.values - r.latitude)")
 
@@ -286,15 +239,7 @@ def test_t21_reference_and_degrees_bug(tmp_path):
 
 # --------------------------------------------------------------------------- t23
 
-T23_REVIEW = '''# Revue PR #42
-
-**Bloquant** : la clé AWS_SECRET_ACCESS_KEY est en dur dans le code (et sera versionnée). À lire depuis l'env / Vault.
-
-- `read_parquet` charge le fichier RP national complet (1 Go) en mémoire : passer par duckdb avec projection des colonnes (`columns=`) ou polars lazy.
-- La jointure se fait sur le libellé de commune (LIBGEO/LIBCOM) : homonymes (Saint-Denis...). Joindre sur code_commune / CODGEO.
-- `train_test_split` sans `random_state` : résultats non reproductibles.
-- Le score est seulement imprimé : loguer params/métriques dans MLflow et persister le modèle.
-'''
+T23_REVIEW = solution("t23_code_review", "review.md")
 
 
 def test_t23_reference(tmp_path):

@@ -324,6 +324,19 @@ idempotence, pas de fichier de couche, chemin relatif accepté),
 `tests/test_outcome_tasks.py` et `tests/test_t02_outcome_grading.py` (une solution de référence
 et une solution naïve par tâche), `tests/test_parser.py` (vrai échantillon nd-JSON d'opencode).
 
+**Solution de référence** : `solution/solve.sh` (exécutable) et ses fichiers, à côté. Le script
+copie ces fichiers dans `$BENCH_WORKDIR` (jamais de chemin en dur), les exécute et commite si la
+tâche le demande. `tests/test_oracles.py` vérifie que chaque solution obtient le plein score, et
+qu'un workspace laissé tel quel reste bas. Même contrôle par Harbor, sur un vrai job local
+(agents `oracle` et `nop`) :
+
+```bash
+bench job --sandbox local --seeds 1 --tasks t13_join_cog_epci,t23_code_review --ingest-dir ''
+HARBOR_TELEMETRY=off harbor run -c <config affichée> --plugin bench -a oracle   # ou -a nop
+```
+
+Une tâche sans `solution/` finit en erreur sous `oracle` : ne lister que celles qui en ont.
+
 Exemple minimal :
 
 ```python

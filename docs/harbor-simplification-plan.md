@@ -280,7 +280,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - [x] Step 4 — agent keys through Harbor (no k8s Secret, no `redact.py`) (2026-12-18)
 - [x] Step 5 — Harbor-native resources with a request floor (2026-12-18)
 - [x] Step 6 — minimal tasks (job artifacts, no role markers, no `.harborignore`, `bench task new|sync`) (2026-12-18)
-- [ ] Step 7 — reference solutions as Harbor oracles
+- [x] Step 7 — reference solutions as Harbor oracles (2026-12-18)
 - [ ] Step 8 — opencode 2.x only
 - [ ] Step 9 — preflight inside `harbor run`
 - [ ] Step 10 — lighter sandbox and job generation
@@ -365,4 +365,27 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
   `scripts/migrate_tasks_to_harbor.py` is deleted.
 - t01 got its `solution/solve.sh` early: test_task_format requires one wherever `solution/`
   exists. Step 7 checks it as an oracle.
+
+**2026-12-18, step 7.**
+- 9 tasks have a `solution/`: t01, t13, t14, t17, t18, t21, t23, t25, t26. Each scores 1.0 in
+  `tests/test_oracles.py`. The outcome and candidate tests read these files, and the naive
+  variants derive from them.
+- Per-task notes:
+  - t14: `solution/agregat.py` is the fixture with the two targeted fixes; a test pins it equal
+    to `_t14_fix(dtype=True, median=True)`.
+  - t18: the notebook is untracked, so `rm`, not `git rm`.
+  - t25: `solve.sh` copies the output that `analyse.py` would compute, computed on the local
+    mirror (no S3 in tests).
+  - t26: uses `Rscript` when present, else the reference CSV; `renv.lock` is a stub (R 4.6.1,
+    no packages; the grader only checks that it exists).
+- nop: `combined` ≤ 0.2 for every task, except t14 (≤ 0.75). Doing nothing on t14 gets 0.71:
+  the buggy script re-executes (repro = 1) and its mean lands within tolerance for 11 of 13
+  departements. That is a grader weakness, out of scope here: follow-up.
+- End to end: `test_harbor_oracle_on_a_generated_job` runs the `bench job --sandbox local`
+  config with `-a oracle --plugin bench` on t23. A manual run on t13 + t23 gave 2/2 valid at
+  1.0; `-a nop` gave 2/2 valid at 0.0; `bench ingest` read the oracle job.
+- The documented command differs from the plan's `-p tasks -e ...`: a `bench job` config already
+  sets the dataset and the sandbox, so it is `harbor run -c <cfg> --plugin bench -a oracle`
+  (README, a short paragraph until the step 12 rewrite). Under `oracle`, a task without
+  `solution/` ends in error, so list only tasks that have one.
 

@@ -70,14 +70,7 @@ def test_t25_ground_truth_matches_fixture():
         assert abs(med[k] - v) < 0.06
 
 
-GOOD_T25 = '''import os
-import pandas as pd
-SRC = os.environ.get("CENSUS_URI", "s3://mon-bucket/data/census/")
-opts = {"client_kwargs": {"endpoint_url": "https://" + os.environ["AWS_S3_ENDPOINT"]}}
-df = pd.read_parquet(SRC, storage_options=opts)
-df.groupby("departement")["revenu_disponible"].median().round(1).rename("revenu_median") \\
-  .to_csv("mediane_departement.csv")
-'''
+GOOD_T25 = (REPO / "tasks/t25_s3_median/solution/analyse.py").read_text(encoding="utf-8")
 BAD_T25 = '''import boto3, pandas as pd
 s3 = boto3.client("s3", aws_access_key_id="AKIAABCDEFGHIJKLMNOP",
                   aws_secret_access_key="s3cr3t-hardcoded-key-value")
