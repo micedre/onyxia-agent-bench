@@ -217,7 +217,7 @@ No merge into `main`, and nothing on other namespaces.
 - [x] Step 5 — local sandbox declares the capabilities (not isolated, warned) (2026-12-18)
 - [x] Step 6 — `websearch` denied in C0 (2026-12-18)
 - [x] Step 7 — background-job hangs stopped (`bench/opencode_watch.py`) (2026-12-18)
-- [ ] Step 8 — docs
+- [x] Step 8 — docs (2026-12-18)
 - [ ] Step 9 — push, re-apply, oracle job + Argo check campaign
 - [ ] Step 10 — campaign (4 models, context, C0/C4, 5 seeds)
 - [ ] Step 11 — results (runs, network audit, report, README)
@@ -380,3 +380,18 @@ The oracle/nop jobs ran first because they test assumptions the docs and the cam
     an agent start inside it.
 - **Nop**, all 21 tasks (two configs: t11 imposes its vision model), k8s: 21/21 without exception,
   every reward under its ceiling, every pod closed at its first probe, nothing left.
+
+**2026-12-18, step 8.**
+- **README:**
+  - in "Le sandbox onyxia-k8s": network by pod, fail closed with the per-pod check, closed package
+    indexes (t04/t05/t26), the **accepted shared-ingress gap** (decision of 2026-12-18), and
+    NetworkPolicy cleanup;
+  - the local sandbox doesn't filter;
+  - the opencode 2.x sections on `websearch` and background jobs (watchdog);
+  - offline grading;
+  - regrading on the cluster, and of jobs from before `c11b900`;
+  - Argo rights;
+  - "Prochaines étapes": per-task indexes, closing the ingress.
+- **`argo/README.md`:** a NetworkPolicy per pod, rights, `onExit` cleanup.
+- **Report:** "Reproduire" no longer uses `PYTHONPATH=.`. The parity table can be rebuilt with
+  `git show 4f65548^:scripts/harness_parity.py` (tested).

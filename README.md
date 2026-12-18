@@ -82,8 +82,12 @@ bench ingest jobs/<job>-v2
 ```
 
 La notation tourne alors sur l'hôte : un check qui exige R ou Quarto absents de l'hôte devient
-neutre. Pour des chiffres identiques à ceux du pod, re-noter depuis un service lancé sur l'image des
-essais. Un job joué par les agents `oracle` ou `nop` ne se re-note pas : il n'a pas de transcript.
+neutre. Pour des chiffres identiques à ceux du pod, re-noter sur le cluster
+(`-e bench.sandbox_k8s:OnyxiaK8sEnvironment`, pods verifier fermés comme en campagne) ou depuis un
+service lancé sur l'image des essais. Un job joué par les agents `oracle` ou `nop` ne se re-note
+pas : il n'a pas de transcript. Un job antérieur à `c11b900` déclarait ses artefacts dans les
+tâches : ses essais enregistrent `artifacts: []`, et la re-notation ne restaure aucun workspace.
+Sur une copie du job, écrire `bench.jobgen.JOB_ARTIFACTS` dans le `config.json` de chaque essai.
 
 ## Comment ça marche
 
@@ -192,9 +196,30 @@ de fichiers du pod *est* la frontière d'isolation : seul le workspace poussé y
   `describe pod`, events, resourcequota) est écrit dans `k8s_failure__agent.txt` (ou `__verifier`)
   dans le dossier de l'essai, puis Harbor relance l'essai une fois ; en dernier recours, il est
   `never_ran`. Un agent tué (`OOMKilled`) est `oom`, avec sa raison dans le même fichier.
-- **Nettoyage** : suppression du Job à l'arrêt du sandbox, `activeDeadlineSeconds` (pod qui ne
-  répond plus), `ttlSecondsAfterFinished` (garantie côté cluster même si notre processus meurt) et,
-  sous Argo, suppression des Jobs de la campagne en fin de workflow.
+- **Réseau, déclaré par la tâche** (Harbor, `network_mode` ; écrit et vérifié par
+  `bench task sync`) :
+  - le pod agent est en `allowlist` (`[environment] network_mode`) : il n'atteint que le DNS et
+    l'hôte de son modèle, que `bench job` lit dans l'URL de base de l'agent
+    (`OPENCODE_ONYXIA_BASE_URL`, `ANTHROPIC_BASE_URL`…) et ajoute au job
+    (`environment.extra_allowed_hosts`) ; une URL absente est une erreur de `bench job` ;
+  - le pod verifier n'a aucun réseau (`[verifier.environment] network_mode = "no-network"`) :
+    la notation est hors ligne (uv avec `UV_OFFLINE=1`, voir « Environnement de notation ») ;
+  - le sandbox crée une NetworkPolicy par pod, **avant** son Job, puis la rattache au Job
+    (`ownerReferences`, même TTL) et la supprime à l'arrêt. Sortie : les serveurs DNS du pod et
+    kube-dns, plus les IPv4 de l'hôte du modèle, résolues au démarrage ; aucune entrée, donc un
+    pod d'essai n'en joint pas un autre ;
+  - **fail closed** : une politique refusée, et le pod n'est pas créé. Dans chaque pod restreint,
+    avant toute commande, une connexion à l'API Kubernetes doit échouer. Elle est re-tentée
+    jusqu'à 30 s : Calico programme la politique d'un pod neuf un instant après son démarrage.
+    Toujours ouverte, l'essai finit en `BenchNetworkNotEnforcedError` (statut `error`, exclu),
+    et le coupe-circuit arrête le job ;
+  - **index de paquets fermés** (PyPI, CRAN) : l'image porte les bibliothèques des tâches.
+    `t04`, `t05` et `t26` (suites `model` et `candidate`) demandent un lockfile, ce qui suppose
+    en général un index : leurs `allowed_hosts` sont à décider avant une campagne sur ces suites.
+- **Nettoyage** : suppression du Job (et de sa NetworkPolicy) à l'arrêt du sandbox,
+  `activeDeadlineSeconds` (pod qui ne répond plus), `ttlSecondsAfterFinished` (garantie côté
+  cluster même si notre processus meurt) et, sous Argo, suppression des Jobs et NetworkPolicies de
+  la campagne en fin de workflow.
 - **Collecte du workspace** : sans `.venv`, `node_modules`, `__pycache__` ni caches d'outils. Une
   collecte qui échoue laisse le verifier sans `.git` : pas de récompense, essai invalide (`error`).
   On ne note jamais le workspace initial à la place.
@@ -202,9 +227,16 @@ de fichiers du pod *est* la frontière d'isolation : seul le workspace poussé y
 **Limite assumée** : ce sandbox empêche la fuite de fichiers et d'identifiants *sans rapport avec la
 tâche* (le dépôt du banc, `.env`, les fixtures des autres tâches). Il ne protège pas contre un agent
 qui détournerait des identifiants de plateforme *légitimement* fournis pour une tâche à notation
-live (aucune tâche actuelle n'en a besoin). **Les accès réseau sortants ne sont pas filtrés** :
-les agents atteignent internet et le réseau du cluster, et y ont trouvé les graders (rapport de
-re-référence, point 7).
+live (aucune tâche actuelle n'en a besoin).
+
+**Écart réseau accepté** (décision du 2026-12-18) : la NetworkPolicy filtre par adresse IP. La
+passerelle LLM (`llm.lab.sspcloud.fr`) partage ses IP avec tout l'ingress de la plateforme
+(192.168.253.151 et .152 au 2026-12-18). Par ces IP, le pod agent atteint donc aussi les services
+exposés par l'ingress : MLflow, MinIO, Vault, l'API Onyxia, les services des autres
+utilisateurs. Chacun exige ses identifiants, que l'essai n'a pas. Internet (GitHub compris, où
+les agents trouvaient les graders), l'API Kubernetes, les Services du namespace et l'IP de
+métadonnées du cloud sont fermés (vérifié depuis un pod le 2026-12-18). Fermer aussi l'ingress
+demanderait un filtrage par nom d'hôte (proxy de sortie), hors de portée d'une NetworkPolicy.
 
 **Dimensionner `--workers`** : chaque essai simultané est un pod de plus, avec sa propre requête
 de ressources, et un client de plus pour l'endpoint du modèle partagé. Un pod qui ne peut pas être
@@ -280,6 +312,11 @@ arrivent par Harbor, comme en k8s.
 atteindre le reste de l'hôte par chemin absolu, `.env` compris. À réserver à la mise au point
 (tâche, grader, agent, config de job) et aux agents `oracle`/`nop`. Les vrais runs passent par
 onyxia-k8s.
+
+**Réseau non filtré** : le sandbox local déclare les mêmes capacités réseau qu'onyxia-k8s, pour
+que Harbor accepte les tâches (`allowlist`, `no-network`), mais n'applique rien. Il l'écrit une
+fois par processus. C'est un écart assumé au contrat de Harbor (« appliquer ou refuser ») :
+mise au point seulement.
 
 ## Ajouter une tâche
 
@@ -515,8 +552,12 @@ de pouvoir mesurer ce qu'elles annoncent (voir « Prochaines étapes ») :
 doit donc contenir ce qu'un agent utilise raisonnablement. Le pod verifier a l'image des essais.
 Sur un poste (tests, `harbor job regrade` en local), il faut l'extra `grading` du `pyproject.toml`
 (`uv sync --extra grading`) : `pandas`, `pyarrow`, `duckdb`, `scikit-learn`, `matplotlib`,
-`geopandas`/`pyproj`, `mlflow`. `run_in_project` sait ajouter un module manquant à la volée
-(`uv run --with`), mais cela suppose un accès à l'index PyPI pendant la notation. `quarto`,
+`geopandas`/`pyproj`, `mlflow`. La notation est **hors ligne** (`UV_OFFLINE=1`), comme dans le pod
+verifier qui n'a aucun réseau. Un projet de l'agent (`pyproject.toml`) dont uv ne trouve pas les
+dépendances dans son cache tourne avec l'interpréteur de l'image, `src/` sur `PYTHONPATH` (note
+« projet hors ligne » dans le détail du check). `run_in_project` n'ajoute à la volée
+(`uv run --with`) que ce que le cache ou l'interpréteur fournit. Vérifié en re-notant les 50
+essais du run 2.6.1 avec le verifier fermé : récompenses identiques. `quarto`,
 `Rscript` et `argo` restent optionnels : un check qui en dépend est **neutre** (`skipped`) s'ils
 manquent, plutôt que noté 0.
 
@@ -561,6 +602,21 @@ automatique à off.
 fichiers. Sans `--agent build` explicite, `opencode run` retombe sur `plan` et **aucune tâche ne
 peut jamais rien écrire**, quelle que soit la config. `bench/agents.py` le passe
 systématiquement. Tout résultat obtenu avant ce correctif est à considérer comme non fiable.
+
+**`websearch` refusé sur toute l'échelle.** opencode 2.x demande la permission pour
+`websearch` ; sans utilisateur, la demande est annulée, l'agent continue, puis `opencode run`
+sort avec le code 1 (`agent_error`). La base commune (`configs/c0_bare/opencode.json`) le
+refuse, comme `webfetch` ; aucune couche ne le rouvre.
+
+**Travaux en arrière-plan.** Le `shell` d'opencode 2.x accepte `background: true`. Son tour
+fini, `opencode run` attend la fin de ces travaux, et le signale par un événement
+`background_wait` qui les liste. Un serveur lancé ainsi (`mlflow server`) ne finit jamais : l'essai
+attendait son délai. `bench/opencode_watch.py` enveloppe `opencode run` dans le pod et l'arrête
+quand il **n'attend plus que des `shell`** depuis `idle_stop_sec` (300 s, option de l'agent ; 0 :
+jamais). Il envoie SIGINT, et opencode arrête lui-même ses travaux. L'essai sort avec 0 et reste
+noté ; l'arrêt est enregistré (`idle_stopped`, `idle_stop_s` dans les métriques). L'attente d'un
+sous-agent ne déclenche rien : la session reprend quand il a fini. Un `shell` qui se termine non
+plus : opencode l'annonce au modèle, qui reprend.
 
 **Même modèle pour les sous-agents.** `-m` ne vaut que pour l'agent primaire : un sous-agent
 délégué (`python-ds`, `r-ds`, `mlops`) tournait sur le modèle figé dans sa propre entrée de la
@@ -668,7 +724,8 @@ alias `opus`/`sonnet`/`haiku`).
 `argo/` fournit un `WorkflowTemplate` qui lance une campagne dans un pod du cluster. L'agent, le
 modèle, la suite, les configs et les seeds sont des paramètres ; les résultats vont dans MLflow. Il
 faut un Secret dans le namespace (URL MLflow, clé du modèle ou jeton Claude) et les droits de
-`argo/rbac.yaml` : tout est décrit dans [`argo/README.md`](argo/README.md).
+`argo/rbac.yaml`, NetworkPolicies comprises : tout est décrit dans
+[`argo/README.md`](argo/README.md).
 
 ```bash
 argo submit --from workflowtemplate/onyxia-agent-bench-harbor --watch \
@@ -677,9 +734,12 @@ argo submit --from workflowtemplate/onyxia-agent-bench-harbor --watch \
 
 ## Prochaines étapes
 
-- **Filtrage réseau sortant** des pods d'essai (`network_mode = "allowlist"` / `allowed_hosts` de
-  Harbor, à implémenter dans le sandbox k8s) : les agents trouvent les graders en ligne
-  (`docs/harbor-rebaseline-report.md`, point 7).
+- **Index de paquets par tâche**, avant toute campagne sur les suites `model` ou `candidate` :
+  `allowed_hosts` de PyPI/CRAN pour `t04`, `t05` et `t26` (lockfiles), et renv hors ligne côté
+  notation R. Les CDN de PyPI changent d'IP : un filtrage par adresse résolue au démarrage y
+  serait fragile.
+- **Fermer l'ingress partagé** aux agents (écart accepté, voir « Le sandbox onyxia-k8s ») : il
+  faudrait un proxy de sortie filtrant par nom d'hôte.
 - **Solutions de référence** pour les tâches qui n'en ont pas encore. Le grader de `t14` donne
   0.71 à un workspace laissé tel quel (`NOP_CEILING_BY_TASK` dans `tests/test_oracles.py`) : il
   récompense l'inaction et doit être resserré.

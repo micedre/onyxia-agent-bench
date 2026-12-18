@@ -30,8 +30,10 @@ Le pod orchestrateur :
    dossier du job, car le pod est éphémère.
 
 Chaque essai = un pod **agent** puis un pod **verifier** qui note le workspace collecté, jamais les
-deux en même temps. Le nettoyage de fin de workflow (`onExit`, même après un arrêt) supprime les Jobs
-de la campagne entière (label `bench/campaign`), jamais ceux d'une autre.
+deux en même temps. Chaque pod a sa NetworkPolicy : DNS et hôte du modèle pour l'agent, rien pour
+le verifier (voir « Le sandbox onyxia-k8s » dans le README, écart accepté compris). Le nettoyage de
+fin de workflow (`onExit`, même après un arrêt) supprime les Jobs et NetworkPolicies de la campagne
+entière (label `bench/campaign`), jamais ceux d'une autre.
 
 ## Prérequis
 
@@ -44,7 +46,8 @@ Les workflows tournent sous le ServiceAccount `argo-workflows`, et non sous un S
 dédié. C'est le seul à recevoir `workflowtaskresults`, dont l'executor Argo a besoin dans chaque pod,
 et un administrateur de namespace ne peut pas accorder ce droit à un autre (Kubernetes refuse
 l'escalade de privilèges). `rbac.yaml` **ajoute donc nos droits à ce ServiceAccount** : Jobs, Pods,
-`pods/exec`, events et resourcequotas pour le diagnostic. Il n'en donne **aucun sur les Secrets**.
+`pods/exec`, NetworkPolicies (une par pod d'essai, créée avant lui), events et resourcequotas
+pour le diagnostic. Il n'en donne **aucun sur les Secrets**.
 Tous les workflows du namespace lancés avec ce ServiceAccount héritent de ces droits. Les pods
 d'essai tournent avec `default` et ne les ont pas.
 
@@ -99,7 +102,7 @@ Ne mettre que les clés utiles : un run `claude` n'a pas besoin des clés OpenCo
 partent seules, par Harbor (`agents[].env` du job, gabarits `${NOM}`). Harbor les ajoute à
 l'environnement de chaque commande de l'agent, que le sandbox envoie par stdin à `kubectl exec`.
 Elles ne figurent dans aucun objet Kubernetes (ni Secret, ni manifeste), ni en ligne de commande. Le
-pod verifier ne les reçoit jamais, et aucun pod d'essai ne voit MLflow ni S3. Un agent qui affiche
+pod verifier ne les reçoit jamais, et aucun pod d'essai n'a les identifiants de MLflow ou de S3. Un agent qui affiche
 son environnement écrit sa clé dans ses sorties : Harbor la remplace par `[REDACTED]` dans tous les
 fichiers de l'essai, à la fin de chacun, donc avant l'ingestion et l'envoi à MLflow. Une clé
 absente de l'environnement arrête `harbor run` avant le premier pod.
@@ -171,8 +174,9 @@ réglée.
 ## Arrêt et nettoyage
 
 `argo stop <workflow>` / `kubectl delete workflow <nom>` : l'étape `onExit` supprime les Jobs d'essai
-de la campagne (`-l app=onyxia-agent-bench,bench/campaign=<campagne>`). Les Jobs ont de toute façon
-`activeDeadlineSeconds` et `ttlSecondsAfterFinished`. Les workflows terminés sont supprimés au bout
+et les NetworkPolicies de la campagne (`-l app=onyxia-agent-bench,bench/campaign=<campagne>`). Les
+Jobs ont de toute façon `activeDeadlineSeconds` et `ttlSecondsAfterFinished`, et chaque
+NetworkPolicy, rattachée à son Job, part avec lui. Les workflows terminés sont supprimés au bout
 de 7 jours (les résultats sont dans MLflow) ; le workflow entier est plafonné à 48 h
 (`activeDeadlineSeconds`).
 

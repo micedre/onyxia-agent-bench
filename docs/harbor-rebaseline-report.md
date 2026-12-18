@@ -748,18 +748,21 @@ Correctifs proposés, à décider (voir « Prochaines étapes ») :
 ```bash
 # tableaux de ce rapport, a partir des resumes commites (l'ordre des runs fixe la
 # renumerotation des seeds, donc les tirages bootstrap des modeles a plusieurs runs)
-PYTHONPATH=. uv run python scripts/rebaseline_report.py \
+uv run python scripts/rebaseline_report.py \
     runs/rebaseline-qwen4-35b-moe/summary.json runs/rebaseline-glm-5-3-flash/summary.json \
     runs/rebaseline-gemma4-26b-moe/summary.json runs/rebaseline-qwen4-35b-moe-r2/summary.json \
     runs/rebaseline-qwen3-8-27b/summary.json runs/rebaseline-deepseek-4-1-flash/summary.json \
     runs/rebaseline-deepseek-4-1-flash-guaranteed/summary.json \
     runs/rebaseline-deepseek-4-1-flash-sampler/summary.json \
     runs/rebaseline-deepseek-4-1-flash-16gi/summary.json
-# parite C0 ancien harnais / Harbor (le tableau du rapport regroupe aussi le run
-# diag-kill-c0-qwen4-harbor : ses enregistrements s'ajoutent a ceux du run de parite)
-PYTHONPATH=. uv run python scripts/harness_parity.py \
-    runs/parity-c0-qwen4-legacy/summary.json runs/parity-c0-qwen4-harbor/summary.json
 ```
+
+Le tableau de parité C0 ancien harnais / Harbor venait de `scripts/harness_parity.py`, retiré
+avec l'ancien harnais (`4f65548`) ; pour le refaire :
+`git show 4f65548^:scripts/harness_parity.py > /tmp/harness_parity.py`, puis
+`uv run python /tmp/harness_parity.py runs/parity-c0-qwen4-legacy/summary.json
+runs/parity-c0-qwen4-harbor/summary.json` (le tableau du rapport regroupe aussi le run
+`diag-kill-c0-qwen4-harbor` : ses enregistrements s'ajoutent à ceux du run de parité).
 
 Le run `rebaseline-deepseek-4-1-flash-oc261` (série 2.6.1) n'entre pas dans ces tableaux ;
 ses chiffres viennent de son `summary.json` et de l'archive de son job.
