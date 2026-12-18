@@ -1,0 +1,225 @@
+# Close the trial pods' network, fix two opencode 2.x behaviours, then re-baseline 4 models
+
+> Branch `feat/harbor-rewrite`. Plan approved on 2026-12-18, after phase 7 (`docs/harbor-simplification-plan.md`).
+> Source of truth for this work: read the **Progress** section at the end before resuming; tick a box and commit at
+> the end of each step. The merge into `main` comes after, as a separate decision.
+
+## Context
+
+Phase 7 (simplification) is done, pushed and validated on the cluster (`phase7-check`, `9ce144c`). Before merging `feat/harbor-rewrite` into `main`, the user wants two things:
+- the trial pods' network access fixed;
+- a complete campaign on the models.
+
+`docs/harbor-rebaseline-report.md` (points 7 and 8, "Accès réseau des agents") explains why the network matters. Trial pods have unrestricted egress. Agents used it to:
+- read the bench's graders and the C4 context on GitHub, in 3 of 5 t03 C0 trials of the opencode 2.6.1 run;
+- try default passwords on the namespace's MLflow and Postgres;
+- call the Kubernetes API and the cloud metadata IP.
+
+So t03's scores, at least, aren't reliable while egress is open. The same report found two opencode 2.x behaviours that distort a campaign:
+- **`websearch`**: it asks for permission, the non-interactive run cancels it, and opencode exits 1 (`agent_error`).
+- **Background jobs**: a background shell job that never ends makes `opencode run` wait until the 2,400 s timeout.
+
+Facts gathered (2026-12-18):
+- **CNI and DNS.** The cluster runs Calico, so standard NetworkPolicies are enforced, and we have the right to create them. DNS goes through NodeLocal DNS at `169.254.25.10`.
+- **Gateway addresses.** The LLM gateway `llm.lab.sspcloud.fr` resolves to `192.168.253.151/.152`, the same IPs as the whole platform ingress (the user's MLflow, MinIO, Vault, the Onyxia API).
+- **Harbor already models network access per task:**
+  - `[environment] network_mode` (`no-network` / `allowlist` / `public`), `[agent]` / `[verifier]` phase overrides, `allowed_hosts`;
+  - run-level `agents[].extra_allowed_hosts`;
+  - sandbox capabilities (`disable_internet`, `network_allowlist_*`).
+  - A static sandbox gets one policy per environment: `resolve_trial_network_plan` + `BaseEnvironment.__init__`, in `harbor/trial/network_policy.py` and `harbor/environments/base.py`.
+  - So a task with `[environment] network_mode="no-network"` + `[agent] network_mode="allowlist"` gives an agent pod with an allowlist (plus the run's hosts) and a verifier pod with no network.
+- **Models.** The gateway currently serves deepseek-4-1-flash, gemma4-26b-moe, qwen3-8-27b and qwen4-35b-moe. glm-5-3-flash is gone.
+- **Duration.** One context-suite campaign (5 tasks × C0/C4 × 5 seeds, 4 workers) took 55 min to 1 h 35 per model in phase 6.
+
+## Decisions (user, 2026-12-18)
+- **Network:** a per-trial IP-level NetworkPolicy, driven by Harbor's `network_mode`.
+  - The agent pod gets DNS + the model gateway; the verifier pod gets no network.
+  - **Accepted, to document:** the gateway shares its IPs with the platform ingress, so MLflow / MinIO / Vault / Onyxia API stay reachable through it (credentials still required).
+- **Models:** deepseek-4-1-flash, gemma4-26b-moe, qwen3-8-27b, qwen4-35b-moe.
+- **Campaign:** `context` suite, C0/C4, 5 seeds per model, the phase 6 protocol, comparable to the existing runs.
+- **Before the campaign:** deny `websearch` in C0, and stop opencode once it only waits on background jobs.
+- **My defaults** (change at approval if needed):
+  - every task is closed the same way, including package indexes. t04/t05/t26 lose PyPI/CRAN; they're not in this campaign. Per-task `allowed_hosts` is listed as a decision for before any `model`-suite campaign.
+  - Trial pods also get ingress denied, so one trial pod can't reach another.
+  - The two campaigns run 2 at a time.
+
+## Steps (one commit each on `feat/harbor-rewrite`, French messages, `Co-Authored-By` line; tests + ruff baseline 30 after each)
+
+### 0. Plan in the repo
+- Copy this plan to `docs/harbor-network-rebaseline-plan.md` with a **Progress** section (one box per step, dated notes).
+- Add a pointer from `docs/harbor-rewrite-plan.md`, and update the memory `harbor-rewrite-branch.md`.
+- Commit.
+
+### 1. Cluster probe, before any code (temporary resources, deleted after)
+In the namespace:
+- a NetworkPolicy selecting one throwaway pod (bench image, same labels / securityContext as trials): egress to `169.254.25.10/32:53` UDP/TCP and `192.168.253.151/32`, `.152/32`;
+- a second pod under a policy with no egress at all.
+
+From the first pod, check:
+- the gateway answers (`/models` → 200 or 401 is enough);
+- github.com, raw.githubusercontent.com, the k8s API (`$KUBERNETES_SERVICE_HOST:443`), the MLflow Service, `169.254.169.254` all time out;
+- the user's MLflow via the ingress is reachable (records the accepted gap);
+- a real `opencode run` against the gateway works, with no startup delay from blocked fetches (models.dev…). If there is one, find the 2.6.1 env flag that disables it and add it to `BenchOpenCode._env()`.
+
+From the second pod: DNS fails, a local Python/R grading-like command runs.
+
+Outcome:
+- If the gateway IPs are DNAT'd in-cluster (ipBlock not matching), stop and come back with options.
+- Record the results in Progress.
+
+### 2. Tasks declare their network needs (Harbor-native)
+- **Every `task.toml`, plus `bench/task_template/`:**
+  - `[environment] network_mode = "no-network"`, commented: verifier with no network;
+  - `[agent] network_mode = "allowlist"`, commented: the model gateway is added per run by `bench job`.
+- `bench task sync` writes or checks these fields like `docker_image`.
+- `tests/test_task_format.py`: every task carries them.
+- `tests/test_harbor_contract.py` pins Harbor's resolution for a static sandbox:
+  - agent env = allowlist with exactly the run's hosts;
+  - separate verifier = no-network;
+  - `harbor run -a oracle` (no hosts) = allowlist [].
+
+### 3. `bench job` adds the model host per run
+`bench/jobgen.py` sets `agents[].extra_allowed_hosts = [model_host(agent, model)]`:
+- the host of `OPENCODE_ONYXIA_BASE_URL` (or `OPENCODE_CUSTOM_BASE_URL` for `custom/…`);
+- for claude, the host of `ANTHROPIC_BASE_URL`, else `api.anthropic.com`.
+
+A missing URL is a clear error. This also skips Harbor's "could not determine inference endpoint" path. The Argo template needs no change: the orchestrator already has the env. Tests in `test_jobgen` / `test_harbor_pipeline` (config completeness).
+
+### 4. The k8s sandbox enforces it (`bench/sandbox_k8s.py`)
+- **`capabilities()`:** `disable_internet`, `network_allowlist`, `network_allowlist_hostnames`, `_ipv4_addresses`, `_ipv4_cidrs`; no wildcard, no IPv6, not dynamic.
+- **`start()`, for a non-public `self.network_policy`:** `kubectl_apply` a NetworkPolicy named like the Job, **before** the Job, so no pod ever runs open.
+  - podSelector `batch.kubernetes.io/job-name=<job>`; same labels as the Job (campaign cleanup);
+  - `policyTypes: [Ingress, Egress]`, no ingress rule;
+  - egress:
+    - for allowlist: DNS, i.e. the `/etc/resolv.conf` nameservers as /32 + a kube-dns selector, port 53 UDP/TCP;
+    - plus each allowed host resolved to IPv4 /32 at start (`getaddrinfo`, logged), with IP literals / CIDRs as given;
+    - for no-network: nothing.
+  - After the Job is created, patch `ownerReferences` → the Job, so the TTL garbage-collects it. `stop()` also deletes it (`--ignore-not-found`). Public policy: unchanged, no NetworkPolicy.
+- **Fail closed.**
+  - If applying the policy fails, the trial errors and no pod starts.
+  - Once per process, on the first restricted agent pod, a TCP connect to `$KUBERNETES_SERVICE_HOST:443` must fail within 3 s. Otherwise raise a new no-retry error (in `BENCH_ERROR_POLICY`), so the breaker stops the job.
+- **`preflight()` rights:** add create/patch/delete networkpolicies.
+- **Argo and RBAC:** `argo/rbac.yaml` gets `networking.k8s.io/networkpolicies` (create, get, list, patch, delete). The Argo `onExit` deletes `jobs,networkpolicies` by `bench/campaign`.
+- **Tests** (`tests/test_harbor_sandbox_k8s.py`, fake kubectl):
+  - policy manifests for allowlist / no-network / public;
+  - policy applied before the Job;
+  - owner patch, deletion;
+  - apply failure → no Job;
+  - self-check failure → error.
+
+### 5. Local sandbox
+`bench/sandbox_local.py` declares the same capabilities, so tasks still run locally, but doesn't isolate. It logs one warning per process. The README says the local sandbox is dev-only and not isolated; this is a documented deviation from Harbor's "enforce or reject".
+
+### 6. Deny `websearch` in C0
+- `configs/c0_bare/opencode.json`: `"websearch": "deny"`, next to `webfetch`. Every rung inherits it: `guardrails` only overrides top-level `webfetch`.
+- Claude already denies `WebSearch` (`bench/layers.py` `render_claude`).
+- Test: each rung's rendered opencode config denies `websearch`.
+
+### 7. Stop hangs on background jobs (opencode)
+**New `bench/opencode_watch.py`** (stdlib only). It is uploaded to the agent pod at setup, with the rendered config, and wraps `opencode run` in `BenchOpenCode._argv` / `run()`:
+- starts opencode in its own session, stdin `/dev/null`, stderr to the same file as today, and relays stdout lines (the existing `| tee` stays);
+- once a `step_finish` with `reason: "stop"` is followed by `idle_stop_sec` (agent kwarg, default 60; 0 = off) with no new event while opencode still runs:
+  - send SIGINT; after 10 s, SIGTERM then SIGKILL;
+  - kill the process group (leftover background jobs);
+  - exit 0, and write `bench-idle-stop.json` (seconds waited, signal);
+- `_BenchAgent.run` records `idle_stopped` in `bench-agent.json`, and ingest adds it to the trial's metrics.
+
+**Tests:**
+- fake opencode that prints a stop, then waits on a `sleep` child → returns fast, ok, marker set;
+- fake that emits another step within the grace → not stopped;
+- a real-CLI test (local opencode 2.x + `tests/fake_llm.py` scripting a background shell call), skipped if opencode is absent.
+
+### 8. Docs
+- **`README.md`**, sandbox onyxia-k8s section:
+  - what each pod can reach;
+  - the accepted shared-ingress gap;
+  - package indexes are closed (t04/t05/t26);
+  - the local sandbox isn't isolated;
+  - "Prochaines étapes" updated.
+- **`argo/README.md`:** rights and cleanup.
+- **`docs/harbor-rebaseline-report.md`:** fix "Reproduire", where `scripts/harness_parity.py` and `PYTHONPATH=.` are gone.
+
+### 9. Push and validate on the cluster
+- **Push;** re-apply `argo/rbac.yaml` and `argo/harbor-workflowtemplate.yaml`.
+- **Oracle / nop job over all 21 tasks on the k8s sandbox from the dev pod** (no LLM): rewards match `tests/test_oracles.py` thresholds, so graders work with a no-network verifier. Check that a NetworkPolicy existed per pod and that none is left.
+- **Argo check campaign** (t03 + t10, C0/C4, 1 seed, mlflow on): t03 C0 is where agents went online.
+  - Check: all valid; network attempts in transcripts fail (no GitHub content, no Service reached); policies created and cleaned; no hang; no websearch `agent_error`.
+
+### 10. Campaign
+- **Four Argo workflows,** with `repo_ref` pinned to the validated sha:
+  - `-p suite=context -p configs=C0,C4 -p seeds=5 -p workers=4`;
+  - experiment `harbor-rebaseline-2`, run names `rebaseline2-<model>`;
+  - submitted 2 at a time with `kubectl create` (no argo CLI here).
+- **While they run, watch:** breaker, `result`, leftover pods / policies.
+
+### 11. Results
+- **Commit runs:** download each parent run's `summary.json` / `report.md` from MLflow into `runs/rebaseline2-<model>/` and commit them.
+- **Network audit of the job archives:**
+  - every outbound attempt and its outcome;
+  - grader / GitHub reads, expected 0;
+  - idle stops; websearch.
+- **New section in `docs/harbor-rebaseline-report.md`,** "série 2.6.1, réseau fermé":
+  - per model: C0 / C4 / paired delta, reliability, cost;
+  - compared with the 1.18.29 series and the `-oc261` run;
+  - tables from `scripts/rebaseline_report.py`.
+- **README:** replace the deltas table and its "measured on opencode 1.x" caveat.
+- **Wrap-up:** memory, push. The merge into `main` stays a separate decision.
+
+## Critical files
+- **Code:**
+  - `bench/sandbox_k8s.py`, `bench/sandbox_local.py`, `bench/jobgen.py`, `bench/agents.py`;
+  - new `bench/opencode_watch.py`;
+  - `bench/ingest.py` (`idle_stopped` metric);
+  - `bench/cli.py` / task sync code (network fields).
+- **Config and cluster:**
+  - `configs/c0_bare/opencode.json`;
+  - 21 × `tasks/*/task.toml`, `bench/task_template/task.toml`;
+  - `argo/rbac.yaml`, `argo/harbor-workflowtemplate.yaml` (onExit).
+- **Tests:** `tests/test_harbor_sandbox_k8s.py`, `test_task_format.py`, `test_harbor_contract.py`, `test_harbor_agents.py`, `test_layers.py`, `test_harbor_pipeline.py`.
+- **Docs:** `README.md`, `argo/README.md`, `docs/harbor-rebaseline-report.md`, new `docs/harbor-network-rebaseline-plan.md`.
+- **Reused:**
+  - `kubectl_apply`, `_delete_job`, `sanitize_label`, labels (`sandbox_k8s.py`);
+  - `agent_keys` / `ALLOWED_AGENT_KEYS` (`jobgen.py`);
+  - `render_opencode` (`layers.py`), `tests/fake_llm.py`, the fake-kubectl harness;
+  - `scripts/rebaseline_report.py`;
+  - Harbor: `resolve_trial_network_plan`, `NetworkPolicy`, `EnvironmentCapabilities`, `extra_allowed_hosts`.
+
+## Verification
+- **Local:** `uv run pytest -q -p no:cacheprovider --deselect tests/test_tasks.py::test_t07_frontmatter_and_layer_template_ignored`, and ruff stays at 30.
+  - Fake kubectl: the manifests, and their order (policy before the Job).
+  - `bench task sync --check` is clean.
+  - The local pipeline (`test_harbor_pipeline.py`) still gives 6/6 valid.
+- **Cluster** (step 1 probe, step 9 checks):
+  - the gateway is reachable from the agent pod;
+  - GitHub / internet / k8s API / Services / metadata are blocked;
+  - verifier pods have no egress, and graders still match the oracle thresholds;
+  - no NetworkPolicy or pod is left after a job;
+  - the per-process self-check passes.
+- **Campaign:** 4 runs; valid share ≥ phase 6; zero grader/GitHub reads in the audit; no 2,400 s background hangs; no websearch exits.
+
+## Cluster actions this plan includes (approved with the plan)
+1. **Push** `feat/harbor-rewrite` (several times).
+2. **Step 1 probe:** 2 temporary pods + 2 NetworkPolicies in the namespace, deleted afterwards.
+3. **Re-apply** `argo/rbac.yaml` (adds NetworkPolicy rights) and the WorkflowTemplate.
+4. **Run:**
+   - an oracle/nop job from the dev pod;
+   - one Argo check campaign;
+   - four Argo campaigns on the self-hosted models (no spend; about 2 h at 2 in parallel).
+
+No merge into `main`, and nothing on other namespaces.
+
+## Progress
+- [x] Step 0 — plan committed (2026-12-18)
+- [ ] Step 1 — cluster probe (NetworkPolicy by IP, gateway reachable, rest blocked, opencode startup)
+- [ ] Step 2 — tasks declare `network_mode` (`no-network` + `[agent] allowlist`)
+- [ ] Step 3 — `bench job` adds the model host (`agents[].extra_allowed_hosts`)
+- [ ] Step 4 — k8s sandbox enforces it (per-trial NetworkPolicy, fail closed, rbac, Argo cleanup)
+- [ ] Step 5 — local sandbox declares the capabilities (not isolated, warned)
+- [ ] Step 6 — `websearch` denied in C0
+- [ ] Step 7 — background-job hangs stopped (`bench/opencode_watch.py`)
+- [ ] Step 8 — docs
+- [ ] Step 9 — push, re-apply, oracle job + Argo check campaign
+- [ ] Step 10 — campaign (4 models, context, C0/C4, 5 seeds)
+- [ ] Step 11 — results (runs, network audit, report, README)
+
+### Notes

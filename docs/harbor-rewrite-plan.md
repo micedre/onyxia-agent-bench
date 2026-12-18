@@ -104,6 +104,7 @@ Progress template:
 - [ ] Phase 5 — running, reporting, Argo
 - [ ] Phase 6 — C0 parity, re-baseline, README
 - [x] Phase 7 — simplification (deletes the old plumbing; tag legacy-harness-v0 first), see `docs/harbor-simplification-plan.md` (2026-12-18)
+- [ ] Phase 8 — close the trial pods' network, fix opencode 2.x hangs, re-baseline 4 models: see `docs/harbor-network-rebaseline-plan.md`
 ### Notes
 (decisions, spike findings, deviations from the plan, with dates)
 ```
@@ -212,6 +213,7 @@ Layer placement checks:
 - [x] Phase 5 — running, reporting, Argo (2026-12-16; see Notes — Argo template not yet applied/run)
 - [ ] Phase 6 — C0 parity, re-baseline, README
 - [x] Phase 7 — simplification (deletes the old plumbing; tag legacy-harness-v0 first), see `docs/harbor-simplification-plan.md` (2026-12-18)
+- [ ] Phase 8 — close the trial pods' network, fix opencode 2.x hangs, re-baseline 4 models: see `docs/harbor-network-rebaseline-plan.md`
 
 ### Notes
 (decisions, spike findings, deviations from the plan, with dates)
