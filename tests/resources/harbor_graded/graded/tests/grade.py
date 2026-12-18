@@ -1,5 +1,5 @@
 """Grader de la tache sonde notee : result.txt ecrit et commite, .env laisse hors du depot."""
-from bench.schema import Check
+from bench.core.schema import Check
 
 
 def grade(ctx):

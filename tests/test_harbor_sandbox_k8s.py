@@ -1,4 +1,4 @@
-"""Sandbox Harbor onyxia-k8s (bench/harbor/sandbox_k8s.py), hors cluster : manifeste, script
+"""Sandbox Harbor onyxia-k8s (bench/sandbox_k8s.py), hors cluster : manifeste, script
 d'exec, absence de secret en ligne de commande, wrapper distant et arret par groupe de processus.
 Le comportement sur le vrai cluster a ete verifie en phase 0 (docs/harbor-rewrite-plan.md)."""
 from __future__ import annotations
@@ -15,8 +15,8 @@ import pytest
 from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.paths import TrialPaths
 
-from bench.harbor import sandbox_k8s as sk
-from bench.harbor.sandbox_k8s import OnyxiaK8sEnvironment
+from bench import sandbox_k8s as sk
+from bench.sandbox_k8s import OnyxiaK8sEnvironment
 
 IMAGE = "example.org/image:tag"
 
@@ -269,7 +269,7 @@ def test_verifier_receives_exactly_the_bench_lib(tmp_path, fake_kubectl):
     import io
     import tarfile
 
-    from bench.harbor.benchlib import BENCH_LIB_FILES
+    from bench.core.benchlib import lib_files
     env = _env(tmp_path, role="verifier", session="t__abc__verifier__trial")
     env._pod_name = "pod-1"
     asyncio.run(env._upload_bench_lib())
@@ -277,7 +277,7 @@ def test_verifier_receives_exactly_the_bench_lib(tmp_path, fake_kubectl):
     assert argv[-1] == "mkdir -p /opt/bench-lib && tar -C /opt/bench-lib -xzf -"
     with tarfile.open(fileobj=io.BytesIO(stdin), mode="r:gz") as tf:
         files = sorted(m.name for m in tf.getmembers() if m.isfile())
-    assert files == sorted(BENCH_LIB_FILES)
+    assert files == sorted(rel for _, rel in lib_files())
 
 
 def test_exec_exports_the_bench_paths(tmp_path, fake_kubectl):

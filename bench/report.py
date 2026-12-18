@@ -2,13 +2,13 @@
 
 Assemble a partir du meme `summary` que `summary.json` (voir `bench/stats.py:aggregate`),
 plus quelques metadonnees d'invocation (`meta`). Ecrit localement (`runs/<run>/report.md`) par
-`bench ingest`, et loggue comme artefact MLflow sur le run parent (`bench/harbor/mlflow_log.py`).
+`bench ingest`, et loggue comme artefact MLflow sur le run parent (`bench/mlflow_log.py`).
 """
 from __future__ import annotations
 
 from collections import Counter
 
-from bench.schema import AXES, QUALITY_AXES, VALID_STATUSES
+from bench.core.schema import AXES, QUALITY_AXES, VALID_STATUSES
 
 AXIS_LABELS = {
     "functional": "La tache produite fonctionne (fichier attendu, tests, bonne reponse).",

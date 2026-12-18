@@ -1,4 +1,4 @@
-"""Agents Harbor du banc (bench/harbor/agents.py) : classification des fins de run, commandes,
+"""Agents Harbor du banc (bench/agents.py) : classification des fins de run, commandes,
 config du barreau dans le dossier global, et vrais runs sur le sandbox local (binaire factice,
 puis vrai opencode contre un faux modele : les permissions de C4 sont-elles appliquees ?)."""
 from __future__ import annotations
@@ -23,7 +23,7 @@ from harbor.models.task.config import EnvironmentConfig
 from harbor.models.trial.error_policy import ErrorPolicyOverride, policy_for
 from harbor.models.trial.paths import TrialPaths
 
-from bench.harbor.agents import (
+from bench.agents import (
     AGENT_META,
     BENCH_ERROR_POLICY,
     MEMORY_LOG,
@@ -38,10 +38,10 @@ from bench.harbor.agents import (
     memory_sampler_command,
     summarize_samples,
 )
-from bench.harbor.sandbox_local import LocalProcessEnvironment
+from bench.core.schema import Event, Transcript
+from bench.core.transcripts import parse_claude_stream, parse_output, parse_transcript
 from bench.layers import load_ladder, render_opencode
-from bench.schema import Event, Transcript
-from bench.transcripts import parse_claude_stream, parse_output, parse_transcript
+from bench.sandbox_local import LocalProcessEnvironment
 
 REPO = Path(__file__).resolve().parent.parent
 RES = REPO / "tests" / "resources"
@@ -380,11 +380,11 @@ def test_missing_binary_fails_setup(tmp_path, monkeypatch):
 
 # ---------------------------------------------------------------- vrais CLI, faux modele
 REAL = [
-    pytest.param("bench.harbor.agents:BenchOpenCode", MODEL, "opencode",
+    pytest.param("bench.agents:BenchOpenCode", MODEL, "opencode",
                  ["OPENCODE_ONYXIA_BASE_URL", "OPENCODE_ONYXIA_API_KEY"], id="opencode",
                  marks=pytest.mark.skipif(shutil.which("opencode") is None,
                                           reason="opencode absent de l'hote")),
-    pytest.param("bench.harbor.agents:BenchClaudeCode", "claude-opus-5-5", "claude",
+    pytest.param("bench.agents:BenchClaudeCode", "claude-opus-5-5", "claude",
                  ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"], id="claude",
                  marks=pytest.mark.skipif(
                      shutil.which("claude") is None and not (
@@ -409,7 +409,7 @@ def test_real_cli_c0_vs_c4(tmp_path, import_path, model, kind, keys):
         job = tmp_path / "job.json"
         job.write_text(json.dumps({
             "jobs_dir": str(tmp_path / "jobs"), "n_samples": 1, "n_concurrent_trials": 1,
-            "environment": {"import_path": "bench.harbor.sandbox_local:LocalProcessEnvironment",
+            "environment": {"import_path": "bench.sandbox_local:LocalProcessEnvironment",
                             "kwargs": {"root_dir": str(tmp_path / "roots"), "secret_keys": keys}},
             "agents": [{"import_path": import_path, "model_name": model,
                         "kwargs": {"bench_config": c}} for c in ("C0", "C4")],
@@ -493,11 +493,11 @@ def test_real_opencode_refusal_ends_or_continues_the_session(tmp_path):
         job = tmp_path / "job.json"
         job.write_text(json.dumps({
             "jobs_dir": str(tmp_path / "jobs"), "n_samples": 1, "n_concurrent_trials": 1,
-            "environment": {"import_path": "bench.harbor.sandbox_local:LocalProcessEnvironment",
+            "environment": {"import_path": "bench.sandbox_local:LocalProcessEnvironment",
                             "kwargs": {"root_dir": str(tmp_path / "roots"),
                                        "secret_keys": ["OPENCODE_ONYXIA_BASE_URL",
                                                        "OPENCODE_ONYXIA_API_KEY"]}},
-            "agents": [{"import_path": "bench.harbor.agents:BenchOpenCode", "model_name": MODEL,
+            "agents": [{"import_path": "bench.agents:BenchOpenCode", "model_name": MODEL,
                         "kwargs": {"bench_config": c}} for c in ("C0", "C4")],
             "datasets": [{"path": str(GRADED)}]}))
         env = {**os.environ, "HARBOR_TELEMETRY": "off", "PYTHONPATH": str(REPO),

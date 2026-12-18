@@ -10,7 +10,7 @@ from __future__ import annotations
 import random
 import statistics
 
-from bench.schema import (
+from bench.core.schema import (
     AXES,
     VALID_STATUSES,
     Check,

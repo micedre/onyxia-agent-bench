@@ -8,4 +8,4 @@
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 export PYTHONPATH="${BENCH_LIB:-/opt/bench-lib}${PYTHONPATH:+:$PYTHONPATH}"
-exec python3 -m bench.harbor.grade_main --tests-dir "$here"
+exec python3 -m bench.core.grade_main --tests-dir "$here"

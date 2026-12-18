@@ -38,9 +38,9 @@ def _load_dotenv(path: Path) -> None:
 
 
 def cmd_list(args) -> None:
-    from bench.harbor.jobgen import select_tasks
+    from bench.core.registry import discover_tasks
+    from bench.jobgen import select_tasks
     from bench.layers import load_ladder
-    from bench.registry import discover_tasks
 
     try:
         shown = select_tasks(discover_tasks(TASKS_DIR), None, args.suite)
@@ -58,9 +58,9 @@ def cmd_list(args) -> None:
 def cmd_job(args) -> None:
     import yaml
 
-    from bench.harbor.jobgen import build_jobs, command, secret_keys, select_tasks
+    from bench.core.registry import discover_tasks
+    from bench.jobgen import build_jobs, command, secret_keys, select_tasks
     from bench.layers import load_ladder
-    from bench.registry import discover_tasks
 
     tasks_dir = Path(args.tasks_dir).resolve()
     try:
@@ -105,7 +105,7 @@ def cmd_job(args) -> None:
 
 
 def cmd_ingest(args) -> None:
-    from bench.harbor.ingest import ingest
+    from bench.ingest import ingest
 
     job_dir = Path(args.job_dir)
     out = Path(args.out) if args.out else REPO / "runs" / job_dir.name
@@ -114,7 +114,7 @@ def cmd_ingest(args) -> None:
     for w in summary.get("ingest_warnings", []):
         print(f"[attention] {w}")
     if args.mlflow:
-        from bench.harbor.mlflow_log import log_job
+        from bench.mlflow_log import log_job
         run_id = log_job(summary, out, job_dir, experiment=args.experiment)
         print(f"[mlflow] run parent {run_id}")
 

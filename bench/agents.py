@@ -57,11 +57,11 @@ from harbor.models.trial.paths import EnvironmentPaths
 from harbor.models.trial.result import AgentInfo
 from pydantic import Field
 
-from bench.harbor.benchlib import PACKAGE_ROOT
-from bench.harbor.common import AGENT_META, AGENT_STDERR, AGENT_TRANSCRIPT
+from bench.core.benchlib import PACKAGE_ROOT
+from bench.core.common import AGENT_META, AGENT_STDERR, AGENT_TRANSCRIPT
+from bench.core.schema import Transcript
+from bench.core.transcripts import parse_transcript
 from bench.layers import load_ladder, render_claude, render_opencode, tree_digest
-from bench.schema import Transcript
-from bench.transcripts import parse_transcript
 
 CONFIGS_DIR = PACKAGE_ROOT / "configs"
 AGENT_LOGS = EnvironmentPaths.agent_dir            # /logs/agent
@@ -202,7 +202,7 @@ class _BenchAgent:
     MODEL_CONNECTION = None
     ERROR_PATTERNS: ClassVar[list[ErrorPattern]] = [*BaseInstalledAgent.ERROR_PATTERNS,
                                                     *EXTRA_ERROR_PATTERNS]
-    AGENT: ClassVar[str]          # cle de bench.transcripts.AGENTS
+    AGENT: ClassVar[str]          # cle de bench.core.transcripts.AGENTS
     BINARY: ClassVar[str]
     CONFIG_DIR: ClassVar[str]     # dossier ou la config du barreau est rendue
     # La classification de Harbor (`_classify_exec_error`) ne voit que ce texte de commande :

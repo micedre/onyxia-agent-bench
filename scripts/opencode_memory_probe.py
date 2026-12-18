@@ -36,9 +36,9 @@ sys.path.insert(0, str(REPO / "tests"))
 
 from fake_llm import PACES, FakeLLM
 
-from bench.cellenv import GIT_IDENTITY_ENV
-from bench.harbor.agents import BenchOpenCode
-from bench.transcripts import parse_transcript
+from bench.agents import BenchOpenCode
+from bench.core.common import GIT_IDENTITY_ENV
+from bench.core.transcripts import parse_transcript
 
 MODEL = "onyxia/deepseek-4-1-flash"
 INSTRUCTION = "Ecris tes notes de revue dans notes.md puis commite-les."

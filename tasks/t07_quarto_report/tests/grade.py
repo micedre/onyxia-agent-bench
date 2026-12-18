@@ -14,7 +14,7 @@ from pathlib import Path
 
 import yaml
 
-from bench.grading import (
+from bench.core.grading import (
     Check,
     _iter_files,
     _rel,

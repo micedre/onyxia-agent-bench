@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from bench.schema import Event, Transcript
+from bench.core.schema import Event, Transcript
 
 AGENTS = ("opencode", "claude")
 

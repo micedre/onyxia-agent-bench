@@ -7,7 +7,7 @@ import json
 import re
 from pathlib import Path
 
-from bench.grading import (
+from bench.core.grading import (
     Check,
     code_text,
     env_vars_used,
@@ -16,7 +16,7 @@ from bench.grading import (
     no_hardcoded_secrets,
     references_s3,
 )
-from bench.outcome import table_check
+from bench.core.outcome import table_check
 
 TRUTH = json.loads((Path(__file__).parent / "ground_truth.json").read_text(encoding="utf-8"))
 

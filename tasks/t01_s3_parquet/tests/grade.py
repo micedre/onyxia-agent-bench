@@ -8,7 +8,7 @@ import re
 import shutil
 from pathlib import Path
 
-from bench.grading import (
+from bench.core.grading import (
     Check,
     _pick_entry_script,
     _rel,

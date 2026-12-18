@@ -1,4 +1,4 @@
-"""Contrat avec Harbor : ce que bench/harbor/agents.py herite des agents fournis par Harbor, et
+"""Contrat avec Harbor : ce que bench/agents.py herite des agents fournis par Harbor, et
 les noms de fichiers ou de cles sur lesquels le banc s'appuie. Ces tests doivent casser a la
 moindre montee de version qui change l'un de ces points (la version est epinglee)."""
 from __future__ import annotations
@@ -14,7 +14,7 @@ from harbor.models.agent.context import AgentContext
 from harbor.models.job.result import JobStats
 from harbor.models.trial.paths import EnvironmentPaths
 
-from bench.harbor.agents import TRANSCRIPT, BenchClaudeCode, BenchOpenCode
+from bench.agents import TRANSCRIPT, BenchClaudeCode, BenchOpenCode
 
 RES = Path(__file__).resolve().parent / "resources"
 
@@ -78,7 +78,7 @@ def test_harbor_agent_preflight_accepts_both_agents(monkeypatch):
     from harbor.models.trial.config import AgentConfig
     for k in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"):
         monkeypatch.delenv(k, raising=False)
-    for path, model in (("bench.harbor.agents:BenchOpenCode", "onyxia/qwen4-35b-moe"),
-                        ("bench.harbor.agents:BenchClaudeCode", "claude-opus-5-5")):
+    for path, model in (("bench.agents:BenchOpenCode", "onyxia/qwen4-35b-moe"),
+                        ("bench.agents:BenchClaudeCode", "claude-opus-5-5")):
         AgentFactory.run_preflight(AgentConfig(import_path=path, model_name=model,
                                                kwargs={"bench_config": "C4"}))

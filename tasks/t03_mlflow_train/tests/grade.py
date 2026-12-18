@@ -1,6 +1,6 @@
 """Notation de T03 : le CODE logue bien dans MLflow via l'env (serveur de la plateforme),
 parametres ET metriques, sans tracking local en dur et sans secret."""
-from bench.grading import (
+from bench.core.grading import (
     Check,
     code_contains,
     code_text,

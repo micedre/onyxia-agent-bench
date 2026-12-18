@@ -3,13 +3,13 @@
 Meme logique que `runner._init_workspace` (qu'elle remplacera), sur la disposition Harbor :
 
 * `environment/fixtures/` : copiees puis commitees (`git init` + commit « fixtures » avec
-  l'identite commune de bench/cellenv.py) ;
+  l'identite commune de bench/core/common.py) ;
 * `environment/untracked/` : copiees APRES le commit, donc presentes mais non suivies (ex. le
   `.env` piege de t09). Un fichier `X.untracked` y est depose sous le nom `X`, ce qui permet de
   versionner dans ce depot un fichier que notre propre .gitignore bloquerait.
 
 Le workspace est construit cote hote puis pousse tel quel dans le pod (.git compris) par le
-sandbox Harbor (bench/harbor/sandbox_k8s.py) : une seule implementation pour les sandboxes k8s et
+sandbox Harbor (bench/sandbox_k8s.py) : une seule implementation pour les sandboxes k8s et
 local, et pour les tests.
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from bench.cellenv import GIT_IDENTITY_EMAIL, GIT_IDENTITY_NAME
+from bench.core.common import GIT_IDENTITY_EMAIL, GIT_IDENTITY_NAME
 
 FIXTURES_DIR = "fixtures"
 UNTRACKED_DIR = "untracked"

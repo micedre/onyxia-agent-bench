@@ -44,7 +44,7 @@ réglage réserve toute la limite sur le nœud).
 enregistrée dans le rapport de notation de chaque essai.
 
 Les fichiers envoyés à MLflow (archive du job, `summary.json`, `report.md`, paramètres) ont les
-valeurs secrètes du Secret masquées (`<masque:NOM>`, `bench/harbor/redact.py`) : un agent qui
+valeurs secrètes du Secret masquées (`<masque:NOM>`, `bench/redact.py`) : un agent qui
 affiche son environnement y écrit sa clé LLM.
 
 ```bash
@@ -54,7 +54,7 @@ argo submit --from workflowtemplate/onyxia-agent-bench-harbor -p agent=opencode 
 
 Reprendre un job interrompu (coupe-circuit, arrêt) se fait hors Argo, depuis un service ayant
 le dossier du job : `harbor job resume -p jobs/<job> -f CancelledError -f ApiUsageLimitError
--f EnvironmentStartTimeoutError --plugin bench.harbor.plugins:BenchPlugin`.
+-f EnvironmentStartTimeoutError --plugin bench.plugins:BenchPlugin`.
 
 ## Prérequis
 

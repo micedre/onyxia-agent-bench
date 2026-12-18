@@ -6,7 +6,7 @@ harnais (tag legacy-harness-v0) : Job dont le conteneur ne fait que `sleep`, com
 `kubectl exec`, transferts par tar. Tout passe par les binaires `kubectl`/`tar` (pas de
 dependance `kubernetes`).
 
-Deux roles (bench/harbor/common.py) :
+Deux roles (bench/core/common.py) :
 
 * agent : le Secret du run (cles de l'agent) est monte via `envFrom`, et le workspace initial
   (fixtures commitees + fichiers non suivis, bench/workspace.py) est pousse dans `workdir`. Avec
@@ -14,7 +14,7 @@ Deux roles (bench/harbor/common.py) :
   l'environnement du processus Harbor (noms dans la config du job, valeurs jamais ecrites
   ailleurs que dans le Secret) ; il est supprime en fin de job (BenchPlugin, phase 5) ;
 * verifier : ni Secret ni workspace initial - Harbor y restaure les artefacts collectes ; le
-  sandbox y depose le code de notation dans /opt/bench-lib (bench/harbor/benchlib.py).
+  sandbox y depose le code de notation dans /opt/bench-lib (bench/core/benchlib.py).
 
 Points d'attention (cf. docs/harbor-rewrite-plan.md) :
 
@@ -53,9 +53,9 @@ from harbor.environments.options import EnvironmentOptions
 from harbor.trial.errors import EnvironmentStartTimeoutError
 from pydantic import Field
 
-from bench.cellenv import GIT_IDENTITY_ENV
-from bench.harbor.benchlib import write_lib
-from bench.harbor.common import (
+from bench.core.benchlib import write_lib
+from bench.core.common import (
+    GIT_IDENTITY_ENV,
     LIB_DIR,
     LOG_SUBDIRS,
     LOGS_DIR,

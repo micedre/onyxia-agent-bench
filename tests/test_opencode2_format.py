@@ -3,8 +3,8 @@
 du refus de permission. Forme relevee sur opencode 2.6.1 (scripts/opencode_memory_probe.py)."""
 import json
 
-from bench.grading import bash_commands
-from bench.transcripts import parse_output
+from bench.core.grading import bash_commands
+from bench.core.transcripts import parse_output
 
 
 def _tool(tool: str, inp: dict, output: str, status: str = "completed") -> dict:

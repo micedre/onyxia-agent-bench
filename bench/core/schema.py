@@ -31,7 +31,7 @@ class TaskSpec:
     # significatif sur l'ensemble : melanger les deux noyait le signal.
     suite: str = "model"
 
-    # Disposition Harbor (bench/registry.py) : etat initial du workspace et notation.
+    # Disposition Harbor (bench/core/registry.py) : etat initial du workspace et notation.
     @property
     def environment_dir(self) -> Path:
         return self.dir / "environment"
@@ -115,7 +115,7 @@ class RunResult:
     wall_clock_s: float = 0.0
     files_changed: list[str] = field(default_factory=list)
     error: str | None = None
-    # "ok" | "timeout" | "oom" | "never_ran" | "error" (bench/harbor/ingest.py)
+    # "ok" | "timeout" | "oom" | "never_ran" | "error" (bench/ingest.py)
     status: str = "ok"
     agent_s: float = 0.0   # duree de l appel agent seul (== wall_clock_s en mode process)
 

@@ -3,7 +3,7 @@
 PAS une frontiere d'isolation : l'agent tourne avec les droits de l'utilisateur et peut sortir de
 son arborescence par chemin absolu (comme l'ancien `--isolation process`). Pour mettre au point
 une tache, un grader, un agent ou une config de job sans cluster ; les vrais runs passent par
-onyxia-k8s (bench/harbor/sandbox_k8s.py).
+onyxia-k8s (bench/sandbox_k8s.py).
 
 Chaque session a sa racine temporaire, qui joue le role du systeme de fichiers du pod pour les
 prefixes que Harbor et le banc utilisent :
@@ -42,9 +42,9 @@ from harbor.environments.capabilities import EnvironmentCapabilities
 from harbor.environments.options import EnvironmentOptions
 from pydantic import Field
 
-from bench.cellenv import GIT_IDENTITY_ENV
-from bench.harbor.benchlib import write_lib
-from bench.harbor.common import (
+from bench.core.benchlib import write_lib
+from bench.core.common import (
+    GIT_IDENTITY_ENV,
     LIB_DIR,
     LOG_SUBDIRS,
     LOGS_DIR,

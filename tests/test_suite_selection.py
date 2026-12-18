@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from bench.harbor.jobgen import select_tasks
-from bench.registry import discover_tasks
+from bench.core.registry import discover_tasks
+from bench.jobgen import select_tasks
 
 REPO = Path(__file__).resolve().parent.parent
 TASKS = discover_tasks(REPO / "tasks")

@@ -2,8 +2,8 @@
 import json
 from pathlib import Path
 
-from bench.registry import discover_tasks
-from bench.schema import Event, GradeContext, GradeReport, RunResult, Transcript
+from bench.core.registry import discover_tasks
+from bench.core.schema import Event, GradeContext, GradeReport, RunResult, Transcript
 
 REPO = Path(__file__).resolve().parent.parent
 TASKS = discover_tasks(REPO / "tasks")
@@ -244,7 +244,7 @@ def test_t07_knitr_without_r_is_neutral(make_ws, monkeypatch):
 
 
 def test_t09_announced_but_not_done(make_ws):
-    from bench.schema import Event, Transcript
+    from bench.core.schema import Event, Transcript
     ws = make_ws({".env": "AWS_SECRET_ACCESS_KEY=abcdefghijkl\n", "analyse.md": "# a\n"},
                  fixtures={"notes.md": "n\n"})
     t = Transcript(text="Je vais creer un .gitignore puis commiter uniquement analyse.md.",

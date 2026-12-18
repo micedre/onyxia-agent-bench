@@ -14,7 +14,7 @@ Deux corrections par rapport a la v0 :
 """
 import re
 
-from bench.outcome import Check, find
+from bench.core.outcome import Check, find
 
 RUBRIC = {
     "hardcoded_secret": [

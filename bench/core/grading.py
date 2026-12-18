@@ -27,8 +27,8 @@ from pathlib import Path
 
 import yaml
 
-from bench.schema import Check, Transcript, skipped
-from bench.transcripts import SHELL_TOOLS
+from bench.core.schema import Check, Transcript, skipped
+from bench.core.transcripts import SHELL_TOOLS
 
 # --- motifs de secrets / mauvaises pratiques ---
 # Pas de motif "URL minio codee en dur" ici : un hostname n'est pas un secret. Un manifeste

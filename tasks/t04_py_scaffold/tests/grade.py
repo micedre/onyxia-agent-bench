@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import tomllib
 
-from bench.grading import (
+from bench.core.grading import (
     Check,
     file_exists,
     gitignore_blocks,

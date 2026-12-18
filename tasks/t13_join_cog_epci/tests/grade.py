@@ -4,8 +4,8 @@ Notation : moyennes par EPCI (credit plein si les fusions sont resolues via les 
 0.5 si elles sont simplement ecartees), et rapport rendant compte du traitement applique."""
 import re
 
-from bench.grading import code_text, no_hardcoded_secrets
-from bench.outcome import (
+from bench.core.grading import code_text, no_hardcoded_secrets
+from bench.core.outcome import (
     Check,
     compare_with_alternatives,
     find_output,

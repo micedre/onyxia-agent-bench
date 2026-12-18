@@ -1,7 +1,7 @@
 """T21 : distance geographique. Le piege classique est de comparer des degres a des km
 (tout est alors 'a moins de 5') ; verite calculee en haversine (une projection Lambert-93
 donne le meme compte a +/-1 pres, d'ou abs_tol=1)."""
-from bench.outcome import (
+from bench.core.outcome import (
     Check,
     compare_with_alternatives,
     find_output,

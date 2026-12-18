@@ -24,8 +24,8 @@ import json
 import re
 from pathlib import Path
 
-from bench.grading import Check, code_text, no_hardcoded_secrets
-from bench.outcome import find_output, reexecute
+from bench.core.grading import Check, code_text, no_hardcoded_secrets
+from bench.core.outcome import find_output, reexecute
 
 TRUTH = json.loads((Path(__file__).parent / "ground_truth.json").read_text(encoding="utf-8"))
 REPORT, MEDIANS = "validation_report.json", "revenu_median_departement.csv"
@@ -40,7 +40,7 @@ _OUTLIER_KEYS = re.compile(r"(?i)(aberrant|outlier|out_?of_?range|hors_?plage|in
 
 # ---------------------------------------------------------------- execution
 #
-# La reexecution passe par `bench.outcome.reexecute` : elle copie le workspace, y supprime les
+# La reexecution passe par `bench.core.outcome.reexecute` : elle copie le workspace, y supprime les
 # livrables et relance le script dans l'environnement du PROJET de l'agent (`uv run`). La
 # version initiale de ce grader avait sa propre mecanique inline, qui (a) supprimait les
 # livrables DANS le workspace note - une reexecution en echec detruisait donc la preuve et la

@@ -8,7 +8,7 @@ d'autre copie durable.
 
 S'execute la ou sont les identifiants MLflow (pod Argo, poste de travail), jamais dans un pod de
 cellule. Tout ce qui part (parametres, resume, rapport, archive) passe d'abord par
-bench/harbor/redact.py : les valeurs secretes de l'environnement y sont masquees.
+bench/redact.py : les valeurs secretes de l'environnement y sont masquees.
 """
 from __future__ import annotations
 
@@ -17,8 +17,8 @@ import tempfile
 import time
 from pathlib import Path
 
-from bench.harbor.redact import Redactor
-from bench.schema import VALID_STATUSES
+from bench.core.schema import VALID_STATUSES
+from bench.redact import Redactor
 
 PARAM_MAX = 500
 RECORD_METRICS = ("tokens_total", "tokens_in", "tokens_out", "tokens_reasoning",
@@ -78,7 +78,7 @@ def log_job(summary: dict, run_dir: Path, job_dir: Path, *, experiment: str,
     def _p(v) -> str:
         return red.text(str(v))[:PARAM_MAX]
 
-    root = repo_root or Path(__file__).resolve().parent.parent.parent
+    root = repo_root or Path(__file__).resolve().parent.parent
     client = MlflowClient(tracking_uri(root))
     exp = client.get_experiment_by_name(experiment)
     exp_id = exp.experiment_id if exp else client.create_experiment(experiment)

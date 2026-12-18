@@ -16,9 +16,9 @@ import json
 import statistics
 from pathlib import Path
 
+from bench.core.schema import VALID_STATUSES
 from bench.report import _fmt, _fmt_int, _table
 from bench.stats import bootstrap_ci as _bootstrap_ci
-from bench.schema import VALID_STATUSES
 
 
 def load_run(run_dir: Path) -> dict:

@@ -5,7 +5,7 @@ du correctif (le prompt demande de ne pas tout reecrire).
 Tolerance : comparaison a +/-1 EUR, PAS en relatif. Avec le defaut de 1 %, l'ecart entre la
 moyenne et la mediane restait sous la tolerance dans 9 departements sur 13 - le second bug
 etait donc invisible et 'ne rien corriger du tout' notait deja 0.54."""
-from bench.outcome import (
+from bench.core.outcome import (
     Check,
     compare_with_alternatives,
     find_output,

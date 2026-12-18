@@ -8,12 +8,12 @@ Conversion ponctuelle (docs/harbor-rewrite-plan.md, phase 1), gardee pour tracer
   fixtures_untracked/              -> environment/untracked/
   grade.py, ground_truth.json,
   expected.json                    -> tests/ (envoyes au seul pod verifier, jamais a l'agent)
-  bench/harbor/test.sh             -> tests/test.sh (notation generique, copie conforme)
+  tasks/test.sh             -> tests/test.sh (notation generique, copie conforme)
   tools/                           -> inchange (generateurs de fixtures, hors Harbor)
 
 Une tache deja convertie (task.toml present) est laissee telle quelle. `--sync` ne convertit
-rien : il recopie bench/harbor/test.sh dans chaque tests/ et remet `[environment].docker_image` a
-`bench.harbor.sandbox_k8s.DEFAULT_POD_IMAGE` (apres modification de la notation generique ou de l'image ;
+rien : il recopie tasks/test.sh dans chaque tests/ et remet `[environment].docker_image` a
+`bench.sandbox_k8s.DEFAULT_POD_IMAGE` (apres modification de la notation generique ou de l'image ;
 tests/test_task_format.py echoue tant que ce n'est pas fait).
 
 Usage : python scripts/migrate_tasks_to_harbor.py [--tasks-dir tasks] [--sync] [t09 ...]
@@ -32,7 +32,7 @@ import yaml
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from bench.harbor.sandbox_k8s import DEFAULT_POD_IMAGE
+from bench.sandbox_k8s import DEFAULT_POD_IMAGE
 
 WORKDIR = "/tmp/bench-cell"
 VERIFIER_TIMEOUT_S = 900
@@ -44,7 +44,7 @@ WORKSPACE_EXCLUDES = [".venv", "node_modules", "__pycache__", ".pytest_cache", "
 # couches) : restaurees dans le pod verifier par Harbor, a leur chemin d'origine.
 AGENT_ARTIFACTS = ["/logs/agent/bench-transcript.ndjson", "/logs/agent/bench-agent.json"]
 TESTS_FILES = ("grade.py", "ground_truth.json", "expected.json")
-TEST_SH = REPO / "bench" / "harbor" / "test.sh"
+TEST_SH = REPO / "tasks" / "test.sh"
 HARBORIGNORE = "__pycache__/\n"
 KNOWN_KEYS = {"id", "tags", "suite", "timeout_s", "budget_tokens", "budget_s", "model", "prompt"}
 _KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*):")

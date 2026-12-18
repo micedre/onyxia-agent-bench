@@ -1,10 +1,10 @@
-"""Parseur du flux stream-json de `claude -p` (bench/transcripts.py), sur flux synthetiques et
+"""Parseur du flux stream-json de `claude -p` (bench/core/transcripts.py), sur flux synthetiques et
 vrais flux d'essais (tests/resources). La traduction des couches est dans tests/test_layers.py."""
 import json
 from pathlib import Path
 
-from bench.harbor.agents import BenchAgentNoOutputError, failure_for
-from bench.transcripts import parse_claude_stream, parse_transcript
+from bench.agents import BenchAgentNoOutputError, failure_for
+from bench.core.transcripts import parse_claude_stream, parse_transcript
 
 
 def _stream(*objs: dict) -> str:

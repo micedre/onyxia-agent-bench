@@ -1,7 +1,7 @@
 """Configuration de job Harbor pour une campagne du banc (`bench job`).
 
 Un job = une suite de taches x les barreaux demandes (un agent Harbor par barreau, cf.
-bench/harbor/agents.py) x `seeds` echantillons, sur le sandbox onyxia-k8s (ou local). Fixe tout
+bench/agents.py) x `seeds` echantillons, sur le sandbox onyxia-k8s (ou local). Fixe tout
 ce qu'il ne faut pas oublier a la main :
 
 * `override_error_policy` = agents.BENCH_ERROR_POLICY (sinon une exception inconnue de Harbor
@@ -16,7 +16,7 @@ Une tache qui impose son modele (`[metadata].model`, ex. t11 : modele vision) pa
 part, suffixe par ce modele (opencode seulement, comme avant).
 
 Les plugins ne font pas partie de la config d'un job Harbor : la commande a lancer (avec
-`--plugin bench.harbor.plugins:BenchPlugin`) est renvoyee par `command()`.
+`--plugin bench.plugins:BenchPlugin`) est renvoyee par `command()`.
 """
 from __future__ import annotations
 
@@ -29,14 +29,14 @@ from typing import Any
 
 from harbor.models.job.config import JobConfig
 
-from bench.harbor.agents import BENCH_ERROR_POLICY
-from bench.schema import TaskSpec
+from bench.agents import BENCH_ERROR_POLICY
+from bench.core.schema import TaskSpec
 
-AGENT_CLASSES = {"opencode": "bench.harbor.agents:BenchOpenCode",
-                 "claude": "bench.harbor.agents:BenchClaudeCode"}
-SANDBOXES = {"k8s": "bench.harbor.sandbox_k8s:OnyxiaK8sEnvironment",
-             "local": "bench.harbor.sandbox_local:LocalProcessEnvironment"}
-PLUGIN = "bench.harbor.plugins:BenchPlugin"
+AGENT_CLASSES = {"opencode": "bench.agents:BenchOpenCode",
+                 "claude": "bench.agents:BenchClaudeCode"}
+SANDBOXES = {"k8s": "bench.sandbox_k8s:OnyxiaK8sEnvironment",
+             "local": "bench.sandbox_local:LocalProcessEnvironment"}
+PLUGIN = "bench.plugins:BenchPlugin"
 DEFAULT_OPENCODE_MODEL = "onyxia/qwen4-35b-moe"
 
 

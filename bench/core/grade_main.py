@@ -1,6 +1,6 @@
-"""Notation dans le pod verifier : point d'entree de `tests/test.sh` (cf. bench/harbor/test.sh).
+"""Notation dans le pod verifier : point d'entree de `tests/test.sh` (cf. tasks/test.sh).
 
-    python3 -m bench.harbor.grade_main --tests-dir /tests
+    python3 -m bench.core.grade_main --tests-dir /tests
 
 Entrees, restaurees par Harbor depuis les artefacts de l'agent (cf. `artifacts` des task.toml) :
 le workspace `$BENCH_WORKDIR` (avec son `.git`), `$BENCH_LOGS_DIR/agent/bench-transcript.ndjson`
@@ -16,7 +16,7 @@ le workspace n'a pas ete restaure ou si aucun axe de qualite n'a ete mesure : ce
 defauts d'infrastructure ou du banc, pas des resultats d'agent. L'efficacite (budget de tokens
 et de temps) se calcule a l'ingestion, ou sont la config de la tache et les metriques du run.
 
-N'importe que la bibliotheque de notation (benchlib.BENCH_LIB_FILES) : ni Harbor, ni MLflow, ni
+N'importe que bench.core (televerse tel quel, cf. benchlib.py) : ni Harbor, ni MLflow, ni
 kubectl - c'est tout ce que le pod verifier recoit (tests/test_core_isolation.py).
 """
 from __future__ import annotations
@@ -30,8 +30,8 @@ import time
 from pathlib import Path
 from typing import Any
 
-from bench.harbor.benchlib import lib_digest
-from bench.harbor.common import (
+from bench.core.benchlib import lib_digest
+from bench.core.common import (
     AGENT_META,
     AGENT_TRANSCRIPT,
     GRADE_REPORT,
@@ -42,8 +42,8 @@ from bench.harbor.common import (
     WORKDIR,
     WORKDIR_ENV,
 )
-from bench.registry import load_grade_fn
-from bench.schema import (
+from bench.core.registry import load_grade_fn
+from bench.core.schema import (
     QUALITY_AXES,
     Check,
     GradeContext,
@@ -52,7 +52,7 @@ from bench.schema import (
     Transcript,
     combined_score,
 )
-from bench.transcripts import parse_transcript
+from bench.core.transcripts import parse_transcript
 
 #: Champs de bench-agent.json recopies dans le rapport (le reste est deja dans les artefacts).
 AGENT_FIELDS = ("agent", "config", "model", "binary_version", "layer_digest", "exit_code",

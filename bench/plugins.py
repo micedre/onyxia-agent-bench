@@ -1,4 +1,4 @@
-"""Plugin de job Harbor du banc : `harbor run ... --plugin bench.harbor.plugins:BenchPlugin`.
+"""Plugin de job Harbor du banc : `harbor run ... --plugin bench.plugins:BenchPlugin`.
 
 * Coupe-circuit : apres `max_consecutive_failures` essais d'affilee perdus SANS un seul token
   (stats.is_systematic_failure : modele mal nomme, cle refusee, limite d'usage...), la raison
@@ -20,7 +20,7 @@ from typing import Any
 
 from harbor.models.job.plugin import BaseJobPlugin
 
-from bench.harbor.ingest import STATUS_BY_EXCEPTION, ingest
+from bench.ingest import STATUS_BY_EXCEPTION, ingest
 from bench.stats import DEFAULT_MAX_CONSECUTIVE_FAILURES, is_systematic_failure
 
 BREAKER_FILE = "bench-breaker.json"
@@ -88,7 +88,7 @@ class BenchPlugin(BaseJobPlugin):
         env = self._job.config.environment
         if not (env.import_path or "").endswith(":OnyxiaK8sEnvironment"):
             return
-        from bench.harbor.sandbox_k8s import (
+        from bench.sandbox_k8s import (
             OnyxiaK8sOptions,
             delete_secret,
             detect_namespace,

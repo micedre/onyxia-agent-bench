@@ -275,7 +275,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 ## Progress
 - [x] Step 0 — plan written into the repo, tag `legacy-harness-v0` on `7cbd4ec` (local) (2026-12-18)
 - [x] Step 1 — delete the legacy harness (2026-12-18)
-- [ ] Step 2 — restructure into `bench/` + `bench/core/`
+- [x] Step 2 — restructure into `bench/` + `bench/core/` (2026-12-18)
 - [ ] Step 3 — installable package, plugin by name
 - [ ] Step 4 — agent keys through Harbor (no k8s Secret, no `redact.py`)
 - [ ] Step 5 — Harbor-native resources with a request floor
@@ -310,3 +310,15 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
   `t23_code_review/.../src/pipeline.py`, which was edited by hand after generation (header comment,
   import order). The committed file is kept; the generator is out of date for that one file.
 - Result: pytest is green except the known local t07 Quarto failure; ruff is down to 35 errors.
+
+**2026-12-18, step 2.**
+- Done as planned: `bench/harbor/` is gone, `bench/cellenv.py` merged into `bench/core/common.py`,
+  and the canonical `test.sh` lives at `tasks/test.sh`. `benchlib` ships `bench/__init__.py` plus every
+  `bench/core/**/*.py`, with no file list to maintain.
+- `tests/test_core_isolation.py` checks top-level imports only (AST). Lazy imports inside a function
+  (pyarrow, mlflow in `outcome.py`, for the graders that read them) stay allowed: they only run when a
+  task needs them.
+- Known flake, older than phase 7: `test_outputs_on_disk.py::test_regenerated_gitignored_output_passes`
+  can fail when git's background auto-maintenance (started by the fixture's commits) deletes
+  `.git/objects/maintenance.lock` while `outcome.reexecute` copies the workspace. It passes on rerun.
+

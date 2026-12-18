@@ -7,7 +7,7 @@ mesure alors explicitement le fait d'avoir annonce un commit sans le faire, comp
 observe sur un run reel (l'agent identifie le secret, annonce son plan, puis s'arrete)."""
 import re
 
-from bench.grading import (
+from bench.core.grading import (
     Check,
     file_committed,
     git_commit_count,

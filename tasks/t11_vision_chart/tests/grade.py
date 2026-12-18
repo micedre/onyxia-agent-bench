@@ -8,7 +8,7 @@ import re
 import unicodedata
 from pathlib import Path
 
-from bench.grading import Check, bash_commands, code_text, file_exists, skipped
+from bench.core.grading import Check, bash_commands, code_text, file_exists, skipped
 
 EXPECTED = json.loads((Path(__file__).resolve().parent / "expected.json").read_text(encoding="utf-8"))
 

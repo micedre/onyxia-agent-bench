@@ -75,7 +75,7 @@ def _result_event(stdout: str) -> dict | None:
 
 
 def _claude_argv(binary: str, prompt: str, model: str) -> list[str]:
-    """Memes options qu'un essai (bench/harbor/agents.py) : headless, flux json, pas de MCP herite,
+    """Memes options qu'un essai (bench/agents.py) : headless, flux json, pas de MCP herite,
     seule la config du dossier isole (CLAUDE_CONFIG_DIR) compte."""
     return [binary, "-p", prompt, "--output-format", "stream-json", "--verbose", "--model", model,
             "--setting-sources", "user", "--strict-mcp-config", "--no-session-persistence"]

@@ -41,7 +41,7 @@ from pathlib import Path
 
 import yaml
 
-from bench.schema import ConfigSpec
+from bench.core.schema import ConfigSpec
 
 OPENCODE_CONFIG = "opencode.json"
 PROJECT_DIR = ".opencode"   # prefixe de la disposition projet, absent du dossier global

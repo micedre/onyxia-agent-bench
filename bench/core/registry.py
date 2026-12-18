@@ -14,7 +14,7 @@ import importlib.util
 import tomllib
 from pathlib import Path
 
-from bench.schema import TaskSpec
+from bench.core.schema import TaskSpec
 
 TASK_CONFIG = "task.toml"
 INSTRUCTION = "instruction.md"

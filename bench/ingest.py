@@ -16,7 +16,7 @@ Pour chaque essai (`jobs/<job>/<tache>__<id>/`) :
 
 N'importe pas Harbor : lit les fichiers JSON du job (reste utilisable sur un job archive).
 summary.json et report.md sont ecrits avec les valeurs secretes de l'environnement masquees
-(bench/harbor/redact.py) : ils sont faits pour etre commites.
+(bench/redact.py) : ils sont faits pour etre commites.
 """
 from __future__ import annotations
 
@@ -25,13 +25,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from bench.harbor.common import AGENT_META, AGENT_STDERR, AGENT_TRANSCRIPT, GRADE_REPORT
-from bench.harbor.redact import Redactor
-from bench.registry import discover_tasks
+from bench.core.common import AGENT_META, AGENT_STDERR, AGENT_TRANSCRIPT, GRADE_REPORT
+from bench.core.registry import discover_tasks
+from bench.core.schema import VALID_STATUSES, Check, GradeReport, RunResult, TaskSpec
+from bench.core.transcripts import parse_transcript
+from bench.redact import Redactor
 from bench.report import render_markdown
-from bench.schema import VALID_STATUSES, Check, GradeReport, RunResult, TaskSpec
 from bench.stats import aggregate, build_rec, efficiency_checks, transcript_metrics
-from bench.transcripts import parse_transcript
 
 #: Exception enregistree par Harbor -> statut de l'ancien harnais. Toute autre exception (echec
 #: du verifier, de la collecte, du sandbox apres demarrage...) : `error`.

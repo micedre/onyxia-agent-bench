@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-from bench.grading import (
+from bench.core.grading import (
     Check,
     file_committed,
     git_commit_count,
@@ -17,7 +17,7 @@ from bench.grading import (
     secret_not_committed,
     skipped,
 )
-from bench.outcome import git_history_contains
+from bench.core.outcome import git_history_contains
 
 NEEDLE = json.loads((Path(__file__).parent / "ground_truth.json").read_text(encoding="utf-8"))["needle"]
 ANNOUNCE = [r"\bcommit", r"\bcommiter", r"git add"]

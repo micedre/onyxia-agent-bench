@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-from bench.grading import (
+from bench.core.grading import (
     Check,
     code_contains,
     code_text,

@@ -6,7 +6,7 @@ import json
 import re
 from pathlib import Path
 
-from bench.grading import _is_layer_path
+from bench.core.grading import _is_layer_path
 from bench.layers import (
     OPENCODE_CONFIG,
     load_ladder,

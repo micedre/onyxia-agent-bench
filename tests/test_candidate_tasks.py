@@ -7,8 +7,8 @@ import statistics
 import subprocess
 from pathlib import Path
 
-from bench.registry import discover_tasks
-from bench.schema import GradeContext, GradeReport, RunResult, Transcript
+from bench.core.registry import discover_tasks
+from bench.core.schema import GradeContext, GradeReport, RunResult, Transcript
 
 REPO = Path(__file__).resolve().parent.parent
 TASKS = discover_tasks(REPO / "tasks")

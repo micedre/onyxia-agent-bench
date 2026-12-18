@@ -2,7 +2,7 @@
 runner._init_workspace (fixtures commitees, fichiers non suivis deposes apres le commit)."""
 import subprocess
 
-from bench.cellenv import GIT_IDENTITY_EMAIL, GIT_IDENTITY_NAME
+from bench.core.common import GIT_IDENTITY_EMAIL, GIT_IDENTITY_NAME
 from bench.workspace import build_initial_workspace
 
 

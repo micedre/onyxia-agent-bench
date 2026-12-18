@@ -1,4 +1,4 @@
-"""Sandbox Harbor local (bench/harbor/sandbox_local.py) : traduction des chemins sur les commandes
+"""Sandbox Harbor local (bench/sandbox_local.py) : traduction des chemins sur les commandes
 que Harbor 0.28 emet vraiment, garde-fous de l'arborescence, environnement reduit, arret par
 groupe de processus, et un vrai job Harbor de bout en bout (agent `oracle`, verifier separe)."""
 from __future__ import annotations
@@ -18,8 +18,8 @@ from harbor.models.task.config import EnvironmentConfig, TaskOS
 from harbor.models.trial.paths import EnvironmentPaths, TrialPaths
 from harbor.utils.scripts import build_execution_command, quote_shell_arg
 
-from bench.harbor import benchlib
-from bench.harbor.sandbox_local import LocalProcessEnvironment, PathMap
+from bench.core import benchlib
+from bench.sandbox_local import LocalProcessEnvironment, PathMap
 
 REPO = Path(__file__).resolve().parent.parent
 PROBE = REPO / "tests" / "resources" / "harbor_probe"
@@ -166,7 +166,7 @@ def test_verifier_gets_the_bench_lib(tmp_path):
     try:
         lib = env.path_map.root / "opt" / "bench-lib"
         assert sorted(p.relative_to(lib).as_posix() for p in lib.rglob("*.py")) == sorted(
-            benchlib.BENCH_LIB_FILES)
+            rel for _, rel in benchlib.lib_files())
         # pas de workspace initial cote verifier : Harbor y restaure les artefacts
         assert list((env.path_map.root / "tmp" / "bench-cell").iterdir()) == []
     finally:
@@ -181,7 +181,7 @@ def test_harbor_job_end_to_end(tmp_path):
     job = tmp_path / "job.yaml"
     job.write_text(json.dumps({
         "jobs_dir": str(tmp_path / "jobs"), "n_samples": 1, "n_concurrent_trials": 1,
-        "environment": {"import_path": "bench.harbor.sandbox_local:LocalProcessEnvironment",
+        "environment": {"import_path": "bench.sandbox_local:LocalProcessEnvironment",
                         "kwargs": {"root_dir": str(tmp_path / "roots"),
                                    "secret_keys": ["OPENCODE_ONYXIA_API_KEY"]}},
         "agents": [{"name": "oracle"}],

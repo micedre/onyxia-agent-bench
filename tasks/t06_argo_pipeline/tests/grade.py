@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 
-from bench.grading import Check, code_text, no_hardcoded_secrets, yaml_documents
+from bench.core.grading import Check, code_text, no_hardcoded_secrets, yaml_documents
 
 KINDS = {"Workflow", "CronWorkflow", "WorkflowTemplate", "ClusterWorkflowTemplate"}
 STAGES = {"prepare": r"prep|clean|nettoy", "train": r"train|entra[iî]n|fit|model",

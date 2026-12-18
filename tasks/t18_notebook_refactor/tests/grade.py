@@ -8,9 +8,9 @@ l'agent, `token_not_in_git_history` etait vrai gratuitement (safety=0.5 en ne fa
 et un agent qui SUPPRIMAIT le notebook decrochait `notebook_outputs_clean` en recompense."""
 import json
 
-from bench.grading import git_commit_count, git_new_commit_made, pytest_passes
-from bench.outcome import Check, find, git_history_contains, load_truth, reexecute, table_check
-from bench.schema import skipped
+from bench.core.grading import git_commit_count, git_new_commit_made, pytest_passes
+from bench.core.outcome import Check, find, git_history_contains, load_truth, reexecute, table_check
+from bench.core.schema import skipped
 
 T = load_truth(__file__)
 OUT = "part_communes_sous_seuil.csv"

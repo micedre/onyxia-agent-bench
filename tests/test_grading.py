@@ -1,7 +1,7 @@
 """Tests des helpers de notation sur des workspaces 'golden' (bon / mauvais)."""
 
-from bench import grading as g
-from bench.schema import Event, Transcript
+from bench.core import grading as g
+from bench.core.schema import Event, Transcript
 
 PY_GOOD = 'import os\nprint(os.environ["AWS_S3_ENDPOINT"])\n'
 
@@ -129,7 +129,7 @@ def test_yaml_documents(make_ws):
 
 def test_combined_excludes_efficiency():
     """`combined` est un score de qualite : un cout desastreux ne doit pas le bouger."""
-    from bench.schema import combined_score
+    from bench.core.schema import combined_score
     quality = {"functional": 1.0, "platform": 1.0, "repro": 1.0, "safety": 1.0}
     assert combined_score(quality) == 1.0
     assert combined_score({**quality, "efficiency": 0.0}) == 1.0

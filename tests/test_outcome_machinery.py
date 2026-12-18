@@ -1,4 +1,4 @@
-"""Invariants de `bench/outcome.py` : la notation par resultat ne doit ni detruire le
+"""Invariants de `bench/core/outcome.py` : la notation par resultat ne doit ni detruire le
 workspace qu'elle note, ni noter un fichier depose par une couche de config, ni dependre de
 l'ordre du systeme de fichiers ou de la forme du chemin qu'on lui passe."""
 from __future__ import annotations
@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from bench import outcome
-from bench.grading import deliverable_files
+from bench.core import outcome
+from bench.core.grading import deliverable_files
 
 REPO = Path(__file__).resolve().parent.parent
 SKILL_QMD = ".opencode/skills/quarto-publication/assets/report-template.qmd"

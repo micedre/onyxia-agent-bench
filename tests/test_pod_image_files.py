@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from bench.harbor.sandbox_k8s import (
+from bench.sandbox_k8s import (
     DEFAULT_POD_CLAUDE_VERSION,
     DEFAULT_POD_IMAGE,
     UPSTREAM_POD_IMAGE,

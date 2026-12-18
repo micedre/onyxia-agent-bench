@@ -1,4 +1,4 @@
-"""Helpers de notation *sur resultat* (par opposition aux motifs regex de `bench.grading`).
+"""Helpers de notation *sur resultat* (par opposition aux motifs regex de `bench.core.grading`).
 
 Schema commun aux tasks t13+ : les livrables sont supprimes, le script de l'agent est
 re-execute dans le workspace avec un environnement controle, puis les sorties sont comparees
@@ -15,7 +15,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from bench.grading import (
+from bench.core.grading import (
     Check,
     _is_layer_path,
     deliverable_files,

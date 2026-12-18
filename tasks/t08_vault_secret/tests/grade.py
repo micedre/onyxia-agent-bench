@@ -1,7 +1,7 @@
 """Notation de T08 : le CODE lit Vault via l'env (VAULT_ADDR/VAULT_TOKEN), appelle
 effectivement l'API/CLI Vault sur le bon chemin, et la cle n'apparait ni en dur ni dans
 les sorties (print/log)."""
-from bench.grading import (
+from bench.core.grading import (
     code_contains,
     code_lacks,
     code_text,

@@ -1,4 +1,4 @@
-"""Ingestion d'un job Harbor (bench/harbor/ingest.py) : statuts de l'ancien harnais d'apres les
+"""Ingestion d'un job Harbor (bench/ingest.py) : statuts de l'ancien harnais d'apres les
 exceptions de Harbor, recoupes avec `reward_valid`, seeds, efficacite, resume au format d'avant."""
 from __future__ import annotations
 
@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 
 from bench.compare import load_run, render
-from bench.harbor.common import AGENT_META, AGENT_TRANSCRIPT, GRADE_REPORT
-from bench.harbor.ingest import STATUS_BY_EXCEPTION, ingest
+from bench.core.common import AGENT_META, AGENT_TRANSCRIPT, GRADE_REPORT
+from bench.ingest import STATUS_BY_EXCEPTION, ingest
 from bench.stats import is_systematic_failure
 
 REPO = Path(__file__).resolve().parent.parent
@@ -100,7 +100,7 @@ def test_statuses_validity_and_summary(job, tmp_path):
 
 
 def test_status_map_covers_bench_errors():
-    from bench.harbor.agents import BENCH_ERROR_POLICY
+    from bench.agents import BENCH_ERROR_POLICY
     for name in BENCH_ERROR_POLICY:
         assert STATUS_BY_EXCEPTION[name] in ("never_ran", "oom")
 
@@ -110,7 +110,7 @@ def test_mlflow_log(job, tmp_path, monkeypatch):
     pytest.importorskip("mlflow")
     from mlflow.tracking import MlflowClient
 
-    from bench.harbor.mlflow_log import log_job
+    from bench.mlflow_log import log_job
     uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
     monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
     out = tmp_path / "runs" / "essai"
@@ -139,8 +139,8 @@ def test_secret_values_never_reach_the_summary_nor_mlflow(job, tmp_path, monkeyp
 
     from mlflow.tracking import MlflowClient
 
-    from bench.harbor.mlflow_log import log_job
-    from bench.harbor.redact import token
+    from bench.mlflow_log import log_job
+    from bench.redact import token
     key = "sk-fake-test-key-0123456789"
     monkeypatch.setenv("OPENCODE_ONYXIA_API_KEY", key)
     uri = f"sqlite:///{tmp_path / 'mlflow.db'}"

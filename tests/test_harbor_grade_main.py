@@ -1,4 +1,4 @@
-"""Notation dans le pod verifier (bench/harbor/grade_main.py) : chaque tache se note sans erreur,
+"""Notation dans le pod verifier (bench/core/grade_main.py) : chaque tache se note sans erreur,
 recompense limitee aux axes mesures, aucune recompense sur un defaut d'infrastructure, et le vrai
 chemin `test.sh` -> grade_main depuis la seule bibliotheque copiee."""
 from __future__ import annotations
@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pytest
 
-from bench.harbor import grade_main
-from bench.harbor.benchlib import lib_digest, write_lib
-from bench.harbor.common import AGENT_META, AGENT_TRANSCRIPT, GRADE_REPORT, REWARD
-from bench.registry import discover_tasks
-from bench.schema import QUALITY_AXES, combined_score
-from bench.transcripts import parse_output
+from bench.core import grade_main
+from bench.core.benchlib import lib_digest, write_lib
+from bench.core.common import AGENT_META, AGENT_TRANSCRIPT, GRADE_REPORT, REWARD
+from bench.core.registry import discover_tasks
+from bench.core.schema import QUALITY_AXES, combined_score
+from bench.core.transcripts import parse_output
 from bench.workspace import build_initial_workspace
 
 REPO = Path(__file__).resolve().parent.parent
@@ -58,7 +58,7 @@ def test_every_task_grades_its_initial_workspace(tmp_path, task):
 def _tests_dir(tmp_path: Path, body: str) -> Path:
     d = tmp_path / "t_fake" / "tests"
     d.mkdir(parents=True)
-    (d / "grade.py").write_text("from bench.schema import Check, skipped\n\n" + body)
+    (d / "grade.py").write_text("from bench.core.schema import Check, skipped\n\n" + body)
     return d
 
 
@@ -148,7 +148,7 @@ def test_harbor_job_grades_through_test_sh(tmp_path):
     job = tmp_path / "job.json"
     job.write_text(json.dumps({
         "jobs_dir": str(tmp_path / "jobs"), "n_samples": 1, "n_concurrent_trials": 1,
-        "environment": {"import_path": "bench.harbor.sandbox_local:LocalProcessEnvironment",
+        "environment": {"import_path": "bench.sandbox_local:LocalProcessEnvironment",
                         "kwargs": {"root_dir": str(tmp_path / "roots")}},
         "agents": [{"name": "oracle"}], "datasets": [{"path": str(GRADED)}]}))
     env = {**os.environ, "HARBOR_TELEMETRY": "off", "PYTHONPATH": str(REPO)}

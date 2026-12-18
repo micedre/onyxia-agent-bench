@@ -1,7 +1,7 @@
 """T17 : une mutation DVF = plusieurs lignes (lots, dependances, parcelles). Compter les
 lignes surestime de ~40 %. Verite : mutations distinctes (id_mutation), nature 'Vente',
 type_local Appartement. Credit 0.5 si le resultat correspond a la version naive (lignes)."""
-from bench.outcome import (
+from bench.core.outcome import (
     Check,
     compare_with_alternatives,
     find_output,

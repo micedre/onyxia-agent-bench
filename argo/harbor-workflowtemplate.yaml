@@ -231,7 +231,7 @@ spec:
             job=$(basename "$cfg" .yaml)
             echo "================ job $job"
             set +e
-            uv run --frozen harbor run -c "$cfg" -y --plugin bench.harbor.plugins:BenchPlugin \
+            uv run --frozen harbor run -c "$cfg" -y --plugin bench.plugins:BenchPlugin \
               --plugin-kwarg "max_consecutive_failures=$MAX_FAILURES" 2>&1 | tee "/work/$job.log"
             run_rc=${PIPESTATUS[0]}
             set -e

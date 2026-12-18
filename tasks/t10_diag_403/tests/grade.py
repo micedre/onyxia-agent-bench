@@ -3,7 +3,7 @@ fausse piste dans la conclusion). Les sorties d'outils ne comptent pas : la bonn
 figure litteralement dans les skills/AGENTS.md que l'agent peut lire."""
 import re
 
-from bench.grading import Check, first_match_turn
+from bench.core.grading import Check, first_match_turn
 
 CAUSE = [r"jeton.{0,40}expir", r"token.{0,40}expir", r"expir\w*.{0,60}(jeton|token|identifiant|credential)",
          r"7\s*jours", r"sept\s+jours", r"une\s+semaine", r"renouvel", r"r[ée]g[ée]n[ée]r",

@@ -16,7 +16,7 @@ import statistics
 from collections import defaultdict
 from pathlib import Path
 
-from bench.schema import AXES, VALID_STATUSES
+from bench.core.schema import AXES, VALID_STATUSES
 from bench.stats import aggregate, bootstrap_ci
 
 GIB = 1024 ** 3

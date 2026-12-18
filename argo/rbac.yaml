@@ -9,7 +9,7 @@
 # Consequence : tous les workflows du namespace lances avec `argo-workflows` heritent de ces droits.
 # Les pods d'essai, eux, tournent avec le SA `default` et ne les ont pas.
 #
-# Le Role est derive de ce que le sandbox appelle reellement (bench/harbor/sandbox_k8s.py) :
+# Le Role est derive de ce que le sandbox appelle reellement (bench/sandbox_k8s.py) :
 #   apply / delete / get / wait / list   Jobs, Pods          -> un Job ephemere par sandbox (agent, verifier)
 #   exec                                  pods/exec           -> pousser le workspace, lancer l'agent, le rapatrier
 #   create / get / list / delete          Secrets             -> Secret par run (identifiants de l'agent)

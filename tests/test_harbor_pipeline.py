@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from bench.harbor.jobgen import build_jobs, command, secret_keys, select_tasks
-from bench.harbor.plugins import BREAKER_FILE
-from bench.registry import discover_tasks
+from bench.core.registry import discover_tasks
+from bench.jobgen import build_jobs, command, secret_keys, select_tasks
+from bench.plugins import BREAKER_FILE
 
 REPO = Path(__file__).resolve().parent.parent
 GRADED = REPO / "tests" / "resources" / "harbor_graded"
@@ -86,7 +86,7 @@ def test_job_config_is_complete():
         select_tasks(tasks, "t01_s3_parquet,t14_fix_pipeline", "context")
     assert secret_keys("claude", "claude-opus-5-5", {}) == ["CLAUDE_CODE_OAUTH_TOKEN"]
     assert secret_keys("opencode", "custom/m", {})[0] == "OPENCODE_CUSTOM_BASE_URL"
-    assert "--plugin bench.harbor.plugins:BenchPlugin" in command(Path("j.yaml"))
+    assert "--plugin bench.plugins:BenchPlugin" in command(Path("j.yaml"))
 
 
 @pytest.mark.parametrize("extra, image", [([], None),
@@ -135,7 +135,7 @@ def test_breaker_stops_the_job(tmp_path, fake_env):
     harbor = str(Path(sys.executable).parent / "harbor")
     r = subprocess.run([harbor, "job", "resume", "-p", str(job_dir), "-f", "CancelledError",
                         "-f", "BenchAgentNoOutputError", "--plugin",
-                        "bench.harbor.plugins:BenchPlugin", "--plugin-kwarg",
+                        "bench.plugins:BenchPlugin", "--plugin-kwarg",
                         f"ingest_dir={run_dir.parent}"], cwd=REPO, env=env,
                        capture_output=True, text=True, timeout=600, check=False)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]

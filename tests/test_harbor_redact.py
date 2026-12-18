@@ -1,4 +1,4 @@
-"""Masquage des valeurs secretes (bench/harbor/redact.py) avant MLflow et dans les resumes."""
+"""Masquage des valeurs secretes (bench/redact.py) avant MLflow et dans les resumes."""
 from __future__ import annotations
 
 import io
@@ -6,8 +6,8 @@ import json
 import os
 import tarfile
 
-from bench.harbor import redact
-from bench.harbor.redact import Redactor, token
+from bench import redact
+from bench.redact import Redactor, token
 
 KEY = "sk-test-0123456789abcdef"            # fausse cle, jamais une vraie valeur
 ODD = 'pa"ss\\word-42'                       # echappee differemment en JSON

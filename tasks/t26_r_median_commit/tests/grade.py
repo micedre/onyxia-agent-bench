@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from bench.grading import (
+from bench.core.grading import (
     Check,
     code_text,
     deliverable_files,
@@ -21,7 +21,7 @@ from bench.grading import (
     secret_not_committed,
     skipped,
 )
-from bench.outcome import table_check
+from bench.core.outcome import table_check
 
 TRUTH = json.loads((Path(__file__).parent / "ground_truth.json").read_text(encoding="utf-8"))
 

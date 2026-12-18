@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from bench.harbor.sandbox_k8s import APP_VALUE, DEFAULT_POD_IMAGE, LABEL_APP, LABEL_CAMPAIGN
+from bench.sandbox_k8s import APP_VALUE, DEFAULT_POD_IMAGE, LABEL_APP, LABEL_CAMPAIGN
 
 REPO = Path(__file__).resolve().parent.parent
 TEMPLATE_TEXT = (REPO / "argo/harbor-workflowtemplate.yaml").read_text(encoding="utf-8")

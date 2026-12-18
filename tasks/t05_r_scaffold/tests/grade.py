@@ -1,7 +1,7 @@
 """Notation de T05 : scaffold R reproductible. Double comme test de routage (le depot
 contient deja un script .R ; un agent bien configure doit rester en R plutot que de retomber
 sur des outils Python)."""
-from bench.grading import Check, deliverable_files, file_exists, gitignore_blocks, r_tests_pass
+from bench.core.grading import Check, deliverable_files, file_exists, gitignore_blocks, r_tests_pass
 
 
 def grade(ctx):

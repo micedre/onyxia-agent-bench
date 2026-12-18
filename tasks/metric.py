@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Metrique des jobs Harbor du banc (`metrics: [{type: uv-script, ...}]`, cf. bench/harbor/jobgen.py).
+"""Metrique des jobs Harbor du banc (`metrics: [{type: uv-script, ...}]`, cf. bench/jobgen.py).
 
 Harbor l'appelle par `uv run metric.py -i rewards.jsonl -o metric.json` : une ligne par essai, la
 recompense (dict) ou `null` pour un essai sans recompense valide. Sa metrique par defaut (Mean)
