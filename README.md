@@ -138,8 +138,8 @@ python -m bench run --isolation pod \
 ```
 
 **Image par défaut** (`--pod-image`, `bench.k8s.DEFAULT_POD_IMAGE`) :
-`ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07-claude2.1.286` : l'image Onyxia
-ci-dessous **plus Claude Code et les bibliothèques des tâches** (voir la section suivante), publiée
+`ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07-claude2.1.286-opencode2.6.1` :
+l'image Onyxia ci-dessous **plus Claude Code, opencode 2.x et les bibliothèques des tâches** (voir la section suivante), publiée
 sur GHCR (paquet public, tiré sans identifiants). Sa base,
 `inseefrlab/onyxia-vscode-r-python-julia:r4.6.1-py3.13.15-2026.09.07`
 (`bench.k8s.UPSTREAM_POD_IMAGE`), a été choisie d'après la chaîne d'images
@@ -168,6 +168,7 @@ entre elles).
 
 | Ajout | Détail |
 |---|---|
+| `opencode` | 2.x à la place du 1.18.29 de la base (`ARG OPENCODE_VERSION`, binaire npm, **sha512 vérifié**) : le banc refuse la 1.x ; `OPENCODE_DISABLE_AUTOUPDATE=1` |
 | `claude` | binaire natif, version épinglée (`ARG CLAUDE_VERSION`), **sha256 vérifié** contre le manifeste de la release, dans `/usr/local/bin` ; `DISABLE_AUTOUPDATER=1` |
 | Python | `scikit-learn`, `mlflow`, `geopandas`/`pyproj`, `matplotlib`, `polars`, `pandera`, `nbclient`/`ipykernel`/`nbformat` (rendu Quarto), `pytest`, `ruff`… (`docker/pod/requirements.txt`) par-dessus `duckdb numpy pandas pyarrow s3fs requests` de la base |
 | R | `testthat`, `targets`, `styler` (`renv`, `devtools`, `lintr` sont déjà dans la base) |
@@ -177,7 +178,8 @@ Construction et publication : `.github/workflows/pod-image.yml` (push sur `main`
 `docker/pod/**`, ou lancement manuel avec `claude_version`/`base_image`). Il construit, **teste
 l'image sans jeton ni dépense** (versions, imports Python, paquets R), puis pousse sur
 `ghcr.io/micedre/onyxia-agent-bench-pod` avec le jeton `GITHUB_TOKEN` (aucun secret à créer). Tags :
-`<tag de la base>-claude<version>` (ex. `r4.6.1-py3.13.15-2026.09.07-claude2.1.286`), `sha-<commit>`
+`<tag de la base>-claude<version>-opencode<version>` (ex.
+`r4.6.1-py3.13.15-2026.09.07-claude2.1.286-opencode2.6.1`), `sha-<commit>`
 et `latest`. Utiliser un tag explicite plutôt que `latest` dans un run dont on cite les chiffres.
 
 **Le paquet doit rester Public** (GitHub → Packages → `onyxia-agent-bench-pod` → *Package settings*

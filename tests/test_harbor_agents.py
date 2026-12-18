@@ -26,7 +26,6 @@ from harbor.models.trial.paths import TrialPaths
 from bench.agents import (
     AGENT_META,
     BENCH_ERROR_POLICY,
-    MEMORY_LOG,
     STDERR,
     TRANSCRIPT,
     BenchAgentKilledError,
@@ -35,8 +34,6 @@ from bench.agents import (
     BenchClaudeCode,
     BenchOpenCode,
     failure_for,
-    memory_sampler_command,
-    summarize_samples,
 )
 from bench.core.schema import Event, Transcript
 from bench.core.transcripts import parse_claude_stream, parse_output, parse_transcript
@@ -153,7 +150,7 @@ def test_identity_and_options(tmp_path):
 # ---------------------------------------------------------------- runs locaux, binaire factice
 FAKE_OPENCODE = """#!/bin/sh
 d=$(dirname "$0")
-if [ "$1" = "--version" ]; then echo "opencode v0.0-fake"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "opencode v2.6.1"; exit 0; fi
 { echo "XDG_CONFIG_HOME=$XDG_CONFIG_HOME"; echo "CI=$CI"; echo "PWD=$PWD"; echo "ARGC=$#";
   echo "LAST=$(eval echo \\"\\${$#}\\")"; echo "KEY=${OPENCODE_ONYXIA_API_KEY:-}";
   (cd "$XDG_CONFIG_HOME/opencode" && find . -type f | sort); } > "$d/seen.txt"
@@ -247,10 +244,7 @@ def test_local_run_renders_the_rung_globally(tmp_path, fake_opencode):
     meta = json.loads((logs / AGENT_META).read_text())
     assert meta["config"] == "C4" and meta["outcome"] == "ok" and meta["exit_code"] == 0
     assert meta["transcript_from_exec"] is False
-    # releves memoire pendant l'agent : au moins un, plus celui de fin
-    assert meta["memory_samples"] >= 1 and meta["memory_last_sample"].startswith("--- ")
-    assert (logs / MEMORY_LOG).read_text().startswith("--- ")
-    assert meta["layer_files"] == expected and meta["binary_version"] == "opencode v0.0-fake"
+    assert meta["layer_files"] == expected and meta["binary_version"] == "2.6.1"
     assert "<instruction>" in meta["argv"] and "Ecris result.txt" not in meta["argv"]
     # la cle arrive par l'env scope de Harbor : jamais dans ce que l'agent enregistre
     assert "cle-de-test-0123456789" not in (logs / AGENT_META).read_text()
@@ -303,77 +297,24 @@ def test_killed_agent_keeps_the_transcript_streamed_by_exec(tmp_path, fake_openc
     assert meta["assistant_turns"] == parse_output(SAMPLE).assistant_turns > 0
     assert (logs / TRANSCRIPT).read_text() == SAMPLE
     assert context.n_input_tokens and context.n_input_tokens > 0
-    assert (logs / MEMORY_LOG).exists()
 
 
-def test_sampler_records_cpu_and_keeps_a_copy_in_the_pod():
-    """Temps CPU (opencode 1.18.29 tournait a vide pendant l'attente) et copie dans le dossier
-    des logs de l'agent, rapatrie par Harbor meme quand l'agent est annule (delai depasse)."""
-    cmd = memory_sampler_command("/logs/agent/rc", "/logs/agent/bench-memory.log")
-    assert "times=" in cmd and cmd.endswith("| tee -a /logs/agent/bench-memory.log")
-    assert BenchOpenCode(logs_dir=Path("x"), model_name=MODEL, bench_config="C0")._env()[
-        "OPENCODE_DISABLE_AUTOUPDATE"] == "1"
-
-
-def test_memory_log_falls_back_on_the_pod_copy(tmp_path, fake_opencode, monkeypatch):
-    """Flux du releveur perdu : la copie ecrite dans le pod (meme contenu) en tient lieu."""
-    _, set_behaviour = fake_opencode
-    set_behaviour(SAMPLE, 0)
-    real = BenchOpenCode._sample_memory
-
-    async def stream_lost(self, environment, rc_file):
-        await real(self, environment, rc_file)
-        return ""
-    monkeypatch.setattr(BenchOpenCode, "_sample_memory", stream_lost)
-    logs = tmp_path / "logs"
-    agent = BenchOpenCode(logs_dir=logs, model_name=MODEL, bench_config="C0")
-    _, failure = _run_agent(tmp_path, agent)
-    assert failure is None
-    assert (logs / MEMORY_LOG).read_text().startswith("--- ")
-    meta = json.loads((logs / AGENT_META).read_text())
-    assert meta["memory_samples"] >= 1
-
-
-def test_timed_out_agent_leaves_its_memory_log_in_the_pod(tmp_path, fake_opencode):
-    """Agent annule (delai Harbor) : le releveur est tue avec lui, mais ses releves sont dans
-    /logs/agent, que Harbor rapatrie ensuite."""
+def test_opencode_1x_fails_setup(tmp_path, fake_opencode):
+    """opencode 2.x seulement : une image restee en 1.x (celle de la base Onyxia) s'arrete au
+    setup, essai exclu (`BenchAgentMissingError`), au lieu de tourner sous un autre opencode."""
     bin_dir, set_behaviour = fake_opencode
     set_behaviour(SAMPLE, 0)
-    (bin_dir / "opencode").write_text(FAKE_OPENCODE.replace(
-        'echo "erreur factice"', 'sleep 30; echo "erreur factice"'))
-    trial = tmp_path / "trial"
-    trial.mkdir()
-    env = LocalProcessEnvironment(
-        environment_dir=PROBE / "probe" / "environment", environment_name="probe",
-        session_id="probe__abc__env", trial_paths=TrialPaths(trial),
-        task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell"),
-        root_dir=str(tmp_path / "roots"))
+    exe = bin_dir / "opencode"
+    exe.write_text(exe.read_text().replace("opencode v2.6.1", "1.18.29"))
     agent = BenchOpenCode(logs_dir=tmp_path / "logs", model_name=MODEL, bench_config="C0")
-    local = tmp_path / "pod-memory.log"
-
-    async def go():
-        await env.start(force_build=False)
-        try:
-            await agent.setup(env)
-            with pytest.raises(TimeoutError):
-                await asyncio.wait_for(agent.run("Ecris result.txt", env, AgentContext()), 5)
-            await env.download_file(f"/logs/agent/{MEMORY_LOG}", local)
-        finally:
-            await env.stop(delete=True)
-    asyncio.run(go())
-    text = local.read_text()
-    assert text.startswith("--- ") and text.count("--- ") >= 2
+    with pytest.raises(BenchAgentMissingError, match="2.x"):
+        _run_agent(tmp_path, agent)
+    assert not (bin_dir / "seen.txt").exists()      # jamais lance
 
 
-def test_summarize_samples_keeps_the_heaviest_and_the_last():
-    text = ("--- 1 current=100 anon 80 file 20 \n  10 1 500 3 opencode run\n"
-            "--- 3 current=900 anon 850 file 50 \n  42 10 7000000 2 python3 train.py\n"
-            "--- 5 current=300 anon 250 file 50 \n  10 1 600 7 opencode run\n")
-    s = summarize_samples(text)
-    assert s["memory_samples"] == 3
-    assert "python3 train.py" in s["memory_top_sample"]
-    assert s["memory_last_sample"].startswith("--- 5 current=300")
-    assert summarize_samples("") == {}
+def test_autoupdate_stays_off(tmp_path):
+    assert BenchOpenCode(logs_dir=tmp_path, model_name=MODEL, bench_config="C0")._env()[
+        "OPENCODE_DISABLE_AUTOUPDATE"] == "1"
 
 
 def test_missing_binary_fails_setup(tmp_path, monkeypatch):
@@ -467,11 +408,10 @@ def test_real_cli_c0_vs_c4(tmp_path, import_path, model, kind, keys):
 
 # ------------------------------------------- refus de permission : fin de session ou non ?
 # Le rapport (docs/harbor-rebaseline-report.md, « L'effet continue_loop_on_deny ») repose sur ce
-# comportement. opencode 1.x : sans `experimental.continue_loop_on_deny` (pose par la seule couche
-# guardrails, donc C4), un refus d'office termine la session. opencode 2.x : la session continue
-# apres un refus, meme a C0. Le geste refuse est la lecture d'un `.env` du workspace (demande,
-# donc refusee d'office, dans les deux versions ; sortir du workspace n'est plus demande en 2.x).
-# BENCH_OPENCODE_BIN choisit un autre binaire (ex. une autre version d'opencode) que l'hote.
+# comportement. opencode 2.x : la session continue apres un refus, meme a C0 (en 1.x, seul
+# `experimental.continue_loop_on_deny` de la couche guardrails, donc C4, l'evitait). Le geste
+# refuse est la lecture d'un `.env` du workspace (demande, donc refusee d'office).
+# BENCH_OPENCODE_BIN choisit un autre binaire (ex. une autre version 2.x d'opencode) que l'hote.
 REFUSAL_STEPS = [
     {"tools": ("bash", "shell"),
      "args": {"command": "echo API_TOKEN=factice > .env", "description": "Preparer"}},
@@ -486,15 +426,8 @@ def _opencode_bin() -> str | None:
     return os.environ.get("BENCH_OPENCODE_BIN") or shutil.which("opencode")
 
 
-def _opencode_major(binary: str) -> int:
-    out = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=60,
-                         check=False, env={**os.environ, "OPENCODE_DISABLE_AUTOUPDATE": "1"})
-    version = out.stdout.strip().splitlines()[-1].split()[-1].lstrip("v")
-    return int(version.split(".")[0])
-
-
 @pytest.mark.skipif(_opencode_bin() is None, reason="opencode absent de l'hote")
-def test_real_opencode_refusal_ends_or_continues_the_session(tmp_path):
+def test_real_opencode_continues_after_a_refusal(tmp_path):
     binary = _opencode_bin()
     sys.path.insert(0, str(Path(__file__).parent))
     from fake_llm import FakeLLM
@@ -532,8 +465,6 @@ def test_real_opencode_refusal_ends_or_continues_the_session(tmp_path):
     c0, c4 = seen["C0"], seen["C4"]
     # le refus est vu et compte dans les deux barreaux
     assert c0[0].permission_rejections == 1 and c4[0].permission_rejections == 1
-    # C4 (continue_loop_on_deny) continue apres le refus et commite
-    assert c4[1] and c4[2]["functional"] == 1.0
-    # C0 : la session s'arrete au refus en 1.x, continue en 2.x
-    continues = _opencode_major(binary) >= 2
-    assert c0[1] is continues and c0[2]["functional"] == (1.0 if continues else 0.0)
+    # les deux barreaux continuent apres le refus et commitent
+    for c in (c0, c4):
+        assert c[1] and c[2]["functional"] == 1.0

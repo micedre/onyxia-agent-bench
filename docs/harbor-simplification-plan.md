@@ -281,7 +281,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - [x] Step 5 — Harbor-native resources with a request floor (2026-12-18)
 - [x] Step 6 — minimal tasks (job artifacts, no role markers, no `.harborignore`, `bench task new|sync`) (2026-12-18)
 - [x] Step 7 — reference solutions as Harbor oracles (2026-12-18)
-- [ ] Step 8 — opencode 2.x only
+- [x] Step 8 — opencode 2.x only (2026-12-18)
 - [ ] Step 9 — preflight inside `harbor run`
 - [ ] Step 10 — lighter sandbox and job generation
 - [ ] Step 11 — ingest without the legacy record machinery
@@ -388,4 +388,27 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
   sets the dataset and the sandbox, so it is `harbor run -c <cfg> --plugin bench -a oracle`
   (README, a short paragraph until the step 12 rewrite). Under `oracle`, a task without
   `solution/` ends in error, so list only tasks that have one.
+
+**2026-12-18, step 8.**
+- `BenchOpenCode(_BenchAgent, OpenCodeV2)`, options from `OpenCodeV2Options`. It inherits the
+  2.x `parse_version` and the trajectory normalisation (runs without `step_finish`).
+- `get_version_command()` = `opencode --version`: the PATH binary that `run()` launches. V2
+  would look first for its private install, then the `opencode2` alias. Also, the local sandbox
+  maps all of `/tmp`, so an absolute `command -v` path under `/tmp` (the test fakes) gets
+  rewritten.
+- A 1.x binary: `_detect_version` returns None and `configure()` raises
+  `BenchAgentMissingError` (excluded trial, never launched).
+- `DEFAULT_POD_OPENCODE_VERSION = "2.6.1"` sets the tag `…-claude2.1.286-opencode2.6.1`, synced
+  in the Dockerfile `ARG`, the 21 `task.toml` (`bench task sync`) and the Argo orchestrator
+  image (a test pins it to `DEFAULT_POD_IMAGE`). README image facts corrected; full rewrite in
+  step 12.
+- Streaming memory sampler deleted. `_memory()` (peak, OOM counters) is kept, along with the
+  transcript taken from the exec stream and `_record_container_death`.
+  `scripts/opencode_memory_probe.py` stays: a standalone diagnostic that only reuses `_argv` /
+  `_env`.
+- The refusal test now asserts the 2.x behaviour only (both rungs continue after a refusal).
+  The real-CLI tests pass with the host's opencode 2.5.1.
+- **At merge:** `.github/workflows/pod-image.yml` rebuilds the `-opencode2.6.1` tag on `main`
+  (main republishes its tags), replacing the digest `sha256:1e092a3a…` used by the re-baseline.
+  Re-point it with the `restore_digest` input if the exact image matters.
 

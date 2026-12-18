@@ -23,7 +23,7 @@ SAMPLE = REPO / "tests" / "resources" / "opencode_run_sample.ndjson"
 # (« x ») abimerait tous les fichiers de l'essai.
 KEY = "sk-fake-pipeline-key-0123456789"
 FAKE = """#!/bin/sh
-if [ "$1" = "--version" ]; then echo "opencode v0.0-fake"; exit 0; fi
+if [ "$1" = "--version" ]; then echo "opencode v2.6.1"; exit 0; fi
 case "$(cat "$(dirname "$0")/mode")" in
   ok) echo ok > result.txt && git add result.txt && git commit -qm resultat
       cat "$(dirname "$0")/sample.ndjson"; exit 0 ;;

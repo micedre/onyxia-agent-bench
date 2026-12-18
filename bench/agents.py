@@ -1,10 +1,12 @@
 """Agents Harbor du banc : opencode et Claude Code, avec un barreau C0..C4 de configs/ladder.yaml.
 
-Sous-classes minces des agents fournis par Harbor 0.28 (`BenchOpenCode`, `BenchClaudeCode`). Elles
-heritent de la detection de version et, pour opencode, de la conversion de la sortie en
-trajectoire (`harbor view`). Elles remplacent :
+Sous-classes minces des agents fournis par Harbor 0.28 : `BenchOpenCode` sur `OpenCodeV2`
+(opencode 2.x seulement), `BenchClaudeCode` sur `ClaudeCode`. Elles heritent de la detection de
+version et, pour opencode, de la conversion de la sortie en trajectoire (`harbor view`). Elles
+remplacent :
 
-* `configure()` : verifie que le binaire est dans l'image, puis rend la config du barreau
+* `configure()` : verifie que le binaire est dans l'image (opencode : en version 2.x), puis rend
+  la config du barreau
   (bench/layers.py) dans le dossier de config GLOBAL et isole de l'agent - jamais dans le
   workspace note : `$XDG_CONFIG_HOME/opencode` pour opencode, `CLAUDE_CONFIG_DIR` pour Claude
   (ce dernier hors de /logs : Claude y ecrit son etat, qui n'a rien a faire dans les artefacts) ;
@@ -30,9 +32,7 @@ ecrite dans le pod reste collectee (statut `timeout`, note et valide comme avant
 """
 from __future__ import annotations
 
-import asyncio
 import json
-import re
 import shlex
 import tempfile
 import time
@@ -50,7 +50,7 @@ from harbor.agents.installed.base import (
     NonZeroAgentExitCodeError,
 )
 from harbor.agents.installed.claude_code import ClaudeCode, ClaudeCodeOptions
-from harbor.agents.installed.opencode import OpenCode, OpenCodeOptions
+from harbor.agents.installed.opencode_v2 import OpenCodeV2, OpenCodeV2Options
 from harbor.agents.options import InstalledAgentOptions
 from harbor.environments.base import BaseEnvironment
 from harbor.models.agent.context import AgentContext
@@ -69,9 +69,6 @@ AGENT_LOGS = EnvironmentPaths.agent_dir            # /logs/agent
 TRANSCRIPT = AGENT_TRANSCRIPT
 STDERR = AGENT_STDERR
 EXIT_CODE = "bench-agent.rc"     # code de sortie de l'agent, a travers le `| tee` (dash : pas de pipefail)
-MEMORY_LOG = "bench-memory.log"  # releves memoire pendant l'agent (diffuses, et copie dans le pod)
-SAMPLE_EVERY_S = 2
-SAMPLE_MAX_CHARS = 1500
 
 OPENCODE_XDG_CONFIG = "/tmp/bench-xdg-config"     # memes chemins que l'ancien driver pod
 OPENCODE_XDG_DATA = "/tmp/bench-xdg-data"
@@ -147,39 +144,6 @@ def failure_for(rc: int, t: Transcript, cause: Exception | None = None) -> Excep
     return BenchAgentNoOutputError(f"aucun travail de l'agent : {summary}{detail}")
 
 
-def memory_sampler_command(rc_file: str, log_file: str) -> str:
-    """Releve memoire du conteneur toutes les SAMPLE_EVERY_S secondes, jusqu'a la fin de l'agent
-    (apparition de `rc_file`). Diffuse par son propre exec, il survit a la mort du conteneur
-    (OOM, phase 6) ; recopie dans `log_file` (dossier des logs de l'agent, rapatrie par Harbor),
-    il survit aussi a l'annulation de l'agent (delai depasse). Un releve = une ligne
-    `--- <epoch> current=<octets> anon <octets> file <octets>` (cgroup v2 : `anon` = memoire non
-    recuperable, `file` = cache de pages) puis les plus gros processus
-    (pid ppid rss_kio age_s cpu_s args) : le temps CPU distingue un agent qui attend le modele
-    d'un agent qui tourne a vide (opencode 1.18.29 : un coeur plein pendant l'attente)."""
-    return (
-        "while :; do "
-        'echo "--- $(date +%s) current=$(cat /sys/fs/cgroup/memory.current 2>/dev/null) '
-        "$(grep -E '^(anon|file) ' /sys/fs/cgroup/memory.stat 2>/dev/null | tr '\\n' ' ')\"; "
-        "ps -eo pid=,ppid=,rss=,etimes=,times=,args= --sort=-rss 2>/dev/null "
-        "| head -n 6 | cut -c1-200; "
-        f"[ -e {rc_file} ] && break; sleep {SAMPLE_EVERY_S}; done | tee -a {log_file}")
-
-
-def summarize_samples(text: str) -> dict[str, Any]:
-    """Releve le plus charge et dernier releve (avant la mort du conteneur, s'il a ete tue)."""
-    blocks = [b for b in re.split(r"(?m)^(?=--- )", text) if b.startswith("--- ")]
-    if not blocks:
-        return {}
-
-    def current(block: str) -> int:
-        m = re.match(r"--- \S+ current=(\d+)", block)
-        return int(m.group(1)) if m else -1
-    top = max(blocks, key=current)
-    return {"memory_samples": len(blocks),
-            "memory_top_sample": top.strip()[:SAMPLE_MAX_CHARS],
-            "memory_last_sample": blocks[-1].strip()[:SAMPLE_MAX_CHARS]}
-
-
 # ---------------------------------------------------------------------------------------------
 class _BenchOptions(InstalledAgentOptions):
     """Champs communs, ajoutes aux options de chaque agent Harbor."""
@@ -189,7 +153,7 @@ class _BenchOptions(InstalledAgentOptions):
                                     description="Dossier configs/ (defaut : celui du depot).")
 
 
-class BenchOpenCodeOptions(_BenchOptions, OpenCodeOptions):
+class BenchOpenCodeOptions(_BenchOptions, OpenCodeV2Options):
     pass
 
 
@@ -250,6 +214,7 @@ class _BenchAgent:
         probe = await environment.exec(f"{self._path_prefix()}command -v {self.BINARY}")
         if probe.return_code != 0:
             raise BenchAgentMissingError(f"{self.BINARY!r} absent de l'environnement")
+        await self._check_binary(environment)
         with tempfile.TemporaryDirectory(prefix="bench-layers-") as tmp:
             self._layer_files = self._render(Path(tmp))
             reset = await environment.exec(
@@ -257,6 +222,9 @@ class _BenchAgent:
             if reset.return_code != 0:
                 raise RuntimeError(f"preparation de {self.CONFIG_DIR} impossible : {reset.stderr}")
             await environment.upload_dir(tmp, self.CONFIG_DIR)
+
+    async def _check_binary(self, environment: BaseEnvironment) -> None:
+        """Controle du binaire present avant de rendre les couches."""
 
     def _render(self, dest: Path) -> dict[str, str]:
         raise NotImplementedError
@@ -308,17 +276,6 @@ class _BenchAgent:
                     out[key] = int(parts[1])
         return out
 
-    async def _sample_memory(self, environment: BaseEnvironment, rc_file: str) -> str:
-        log_file = shlex.quote((AGENT_LOGS / MEMORY_LOG).as_posix())
-        try:
-            res = await environment.exec(memory_sampler_command(rc_file, log_file))
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:  # noqa: BLE001 - diagnostic best-effort, n'arrete pas l'essai
-            self.logger.warning(f"releves memoire impossibles : {e!r}")
-            return ""
-        return res.stdout or ""
-
     async def _fetch(self, environment: BaseEnvironment, name: str) -> str:
         local = self.logs_dir / name
         try:
@@ -346,22 +303,9 @@ class _BenchAgent:
         shown = [a if a != instruction else "<instruction>" for a in argv]
         await self._write_meta(environment, self._meta(argv=shown, env=self._env()))
 
-        sampler = asyncio.create_task(self._sample_memory(environment, rc_file))
         t0 = time.monotonic()
-        try:
-            result = await environment.exec(command, env=self._env())
-        except BaseException:
-            sampler.cancel()     # delai depasse ou erreur : l'exec annule tue aussi le releveur
-            raise
+        result = await environment.exec(command, env=self._env())
         agent_s = round(time.monotonic() - t0, 3)
-        try:   # le releveur s'arrete seul a l'apparition de rc_file (ou avec le conteneur)
-            samples = await asyncio.wait_for(sampler, timeout=SAMPLE_EVERY_S * 5 + 10)
-        except TimeoutError:
-            samples = ""
-        if samples:
-            (self.logs_dir / MEMORY_LOG).write_text(samples, encoding="utf-8")
-        else:   # flux perdu : la copie ecrite dans le pod, si le conteneur vit encore
-            samples = await self._fetch(environment, MEMORY_LOG)
 
         stdout, stderr = await self._fetch(environment, TRANSCRIPT), await self._fetch(
             environment, STDERR)
@@ -382,8 +326,7 @@ class _BenchAgent:
             argv=shown, env=self._env(), exit_code=result.return_code, agent_s=agent_s,
             assistant_turns=transcript.assistant_turns, tokens_total=transcript.tokens_total,
             outcome=type(failure).__name__ if failure else "ok",
-            transcript_from_exec=streamed, **summarize_samples(samples),
-            **await self._memory(environment))
+            transcript_from_exec=streamed, **await self._memory(environment))
         try:
             await self._write_meta(environment, meta)
         except Exception as e:  # noqa: BLE001 - la classification prime sur le televersement
@@ -408,17 +351,29 @@ class _BenchAgent:
         context.cost_usd = t.cost or None
 
 
-class BenchOpenCode(_BenchAgent, OpenCode):
+class BenchOpenCode(_BenchAgent, OpenCodeV2):
     AGENT = "opencode"
     BINARY = "opencode"
     CONFIG_DIR = f"{OPENCODE_XDG_CONFIG}/opencode"
     CLASSIFY_COMMAND = "opencode run --format json"
-    _OUTPUT_FILENAME = TRANSCRIPT       # lu par OpenCode.populate_context_post_run
+    _OUTPUT_FILENAME = TRANSCRIPT       # lu par OpenCodeV2.populate_context_post_run
     options_model = BenchOpenCodeOptions
 
     @staticmethod
     def name() -> str:
         return "bench-opencode"
+
+    def get_version_command(self) -> str:
+        # Le binaire que lance run() : `opencode` du PATH. OpenCodeV2 chercherait d'abord son
+        # installation privee puis l'alias `opencode2`, qui peuvent differer.
+        return f"{self.BINARY} --version"
+
+    async def _check_binary(self, environment: BaseEnvironment) -> None:
+        # parse_version d'OpenCodeV2 refuse une 1.x, et _detect_version rend alors None : un
+        # essai sur une vieille image s'arrete ici au lieu de tourner sous un autre opencode.
+        if await self._detect_version(environment) is None:
+            raise BenchAgentMissingError(
+                f"opencode 2.x requis : `{self.get_version_command()}` n'en donne pas une")
 
     def _render(self, dest: Path) -> dict[str, str]:
         return render_opencode(self._config, self._configs_dir, self._base, dest, self.model_name)
@@ -431,8 +386,7 @@ class BenchOpenCode(_BenchAgent, OpenCode):
 
     def _env(self) -> dict[str, str]:
         # XDG_CONFIG_HOME isole aussi la config opencode-onyxia cuite dans l'image (~/.config).
-        # OPENCODE_DISABLE_AUTOUPDATE : la version de l'image ne doit pas changer pendant un run
-        # (reconnue par opencode 1.18 et 2.x).
+        # OPENCODE_DISABLE_AUTOUPDATE : la version de l'image ne doit pas changer pendant un run.
         return {"XDG_CONFIG_HOME": OPENCODE_XDG_CONFIG, "XDG_DATA_HOME": OPENCODE_XDG_DATA,
                 "CI": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1"}
 

@@ -26,7 +26,7 @@ budget_s = 180
 timeout_sec = 900.0
 
 [environment]
-docker_image = "ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07-claude2.1.286"
+docker_image = "ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07-claude2.1.286-opencode2.6.1"
 workdir = "/tmp/bench-cell"
 
 [verifier]

@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from harbor.agents.installed.base import BaseInstalledAgent
 from harbor.agents.installed.claude_code import ClaudeCode
 from harbor.agents.installed.opencode import OpenCode
+from harbor.agents.installed.opencode_v2 import OpenCodeV2
 from harbor.models.agent.context import AgentContext
 from harbor.models.job.result import JobStats
 from harbor.models.trial.paths import EnvironmentPaths
@@ -39,7 +40,9 @@ def test_setup_skips_install_then_configures():
 
 
 def test_opencode_trajectory_reads_our_transcript(tmp_path):
-    """OpenCode.populate_context_post_run lit `logs_dir/_OUTPUT_FILENAME` : notre transcript."""
+    """OpenCodeV2.populate_context_post_run lit `logs_dir/_OUTPUT_FILENAME` (par le
+    `_parse_stdout` d'OpenCode) : notre transcript."""
+    assert "super()._parse_stdout()" in inspect.getsource(OpenCodeV2._parse_stdout)
     assert "self._OUTPUT_FILENAME" in inspect.getsource(OpenCode._parse_stdout)
     (tmp_path / TRANSCRIPT).write_text((RES / "opencode_run_sample.ndjson").read_text())
     agent = BenchOpenCode(logs_dir=tmp_path, model_name="onyxia/qwen4-35b-moe",
@@ -47,6 +50,24 @@ def test_opencode_trajectory_reads_our_transcript(tmp_path):
     ctx = AgentContext()
     agent.populate_context_post_run(ctx)
     assert ctx.n_input_tokens and (tmp_path / "trajectory.json").exists()
+
+
+def test_opencode_is_the_2x_agent():
+    """BenchOpenCode herite d'OpenCodeV2 : version lue sur le binaire que lance run()
+    (`opencode` du PATH), 1.x refusee par parse_version (-> None dans _detect_version)."""
+    assert issubclass(BenchOpenCode, OpenCodeV2)
+    agent = BenchOpenCode(logs_dir=Path("x"), model_name="onyxia/qwen4-35b-moe",
+                          bench_config="C0")
+    assert agent.get_version_command() == "opencode --version"
+    assert agent._argv("x")[0] == "opencode"
+    assert agent.parse_version("opencode v2.6.1\n") == "2.6.1"
+    for old in ("1.18.29", "opencode v1.18.29"):
+        try:
+            agent.parse_version(old)
+        except ValueError:
+            continue
+        raise AssertionError(f"{old} accepte")
+    assert "except Exception" in inspect.getsource(BaseInstalledAgent._detect_version)
 
 
 def test_claude_context_falls_back_to_our_parser(tmp_path):

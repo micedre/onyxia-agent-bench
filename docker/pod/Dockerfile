@@ -14,9 +14,10 @@ FROM ${BASE_IMAGE}
 # Repete apres FROM : un ARG d'avant FROM n'est pas visible dans les etapes suivantes.
 ARG BASE_IMAGE
 ARG CLAUDE_VERSION=2.1.286
-# Vide : l'opencode de l'image de base (1.18.29). Une version X.Y.Z (2.x) le remplace, et le tag
-# publie prend le suffixe -opencodeX.Y.Z (cf. .github/workflows/pod-image.yml).
-ARG OPENCODE_VERSION=
+# opencode 2.x a la place de celui de l'image de base (1.18.29) ; le tag publie prend le suffixe
+# -opencodeX.Y.Z (cf. .github/workflows/pod-image.yml). Le banc n'accepte que la 2.x
+# (bench.agents.BenchOpenCode) ; vide : l'opencode de la base, sans suffixe.
+ARG OPENCODE_VERSION=2.6.1
 
 LABEL maintainer="micedre" \
       org.opencontainers.image.description="onyxia-agent-bench cell image: Onyxia r-python-julia + opencode + Claude Code + task libraries" \

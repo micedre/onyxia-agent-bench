@@ -83,7 +83,7 @@ spec:
         value: "feat/harbor-rewrite"
         description: "Branche, tag ou sha (epingler un sha pour des chiffres cites). Passer a main a la fusion (phase 7)."
       - name: image
-        value: "ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07-claude2.1.286"
+        value: "ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07-claude2.1.286-opencode2.6.1"
         description: "Image de l'orchestrateur (git, kubectl, uv). Celle des essais est dans chaque task.toml."
       - name: secret_name
         value: onyxia-agent-bench

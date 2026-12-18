@@ -77,15 +77,18 @@ UPSTREAM_POD_IMAGE = "inseefrlab/onyxia-vscode-r-python-julia:r4.6.1-py3.13.15-2
 # Version de Claude Code cuite dans l'image des essais (`ARG CLAUDE_VERSION` du Dockerfile) :
 # epinglee, sinon la version deriverait d'un run a l'autre.
 DEFAULT_POD_CLAUDE_VERSION = "2.1.286"
+# opencode 2.x a la place de celui de la base (1.18.29, que bench.agents.BenchOpenCode refuse) :
+# `ARG OPENCODE_VERSION` du Dockerfile, meme raison d'epingler.
+DEFAULT_POD_OPENCODE_VERSION = "2.6.1"
 
 # Image par defaut des essais (`[environment].docker_image` de chaque task.toml) : la base
 # ci-dessus + Claude Code + les bibliotheques des taches, construite et publiee par
-# .github/workflows/pod-image.yml. Tag = <tag de la base>-claude<version> : epingle, donc
-# comparable dans le temps. Le paquet GHCR doit etre PUBLIC (les Jobs n'ont pas
+# .github/workflows/pod-image.yml. Tag = <tag de la base>-claude<version>-opencode<version> :
+# epingle, donc comparable dans le temps. Le paquet GHCR doit etre PUBLIC (les Jobs n'ont pas
 # d'imagePullSecrets). tests/test_pod_image_files.py echoue si ce tag diverge du Dockerfile ou
 # du workflow.
 DEFAULT_POD_IMAGE = ("ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07"
-                     f"-claude{DEFAULT_POD_CLAUDE_VERSION}")
+                     f"-claude{DEFAULT_POD_CLAUDE_VERSION}-opencode{DEFAULT_POD_OPENCODE_VERSION}")
 
 LABEL_APP = "app"
 APP_VALUE = "onyxia-agent-bench"

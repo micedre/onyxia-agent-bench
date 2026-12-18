@@ -10,6 +10,7 @@ import yaml
 from bench.sandbox_k8s import (
     DEFAULT_POD_CLAUDE_VERSION,
     DEFAULT_POD_IMAGE,
+    DEFAULT_POD_OPENCODE_VERSION,
     UPSTREAM_POD_IMAGE,
 )
 
@@ -30,6 +31,8 @@ def test_dockerfile_defaults_match_the_bench_defaults():
     epinglee dans le harnais. Sinon les deux bras ne comparent plus la meme chose."""
     assert _arg("BASE_IMAGE") == UPSTREAM_POD_IMAGE
     assert _arg("CLAUDE_VERSION") == DEFAULT_POD_CLAUDE_VERSION
+    assert _arg("OPENCODE_VERSION") == DEFAULT_POD_OPENCODE_VERSION
+    assert DEFAULT_POD_OPENCODE_VERSION.startswith("2.")     # BenchOpenCode refuse la 1.x
 
 
 def test_default_pod_image_is_the_published_image_for_these_dockerfile_args():
@@ -37,7 +40,7 @@ def test_default_pod_image_is_the_published_image_for_these_dockerfile_args():
     Dockerfile : <tag de la base>-claude<version> sur l'image du workflow. Sinon un run par defaut
     tirerait une image qui n'existe pas (ImagePullBackOff, cellules `never_ran`)."""
     base_tag = _arg("BASE_IMAGE").rsplit(":", 1)[1]
-    opencode = _arg("OPENCODE_VERSION")      # vide : l'opencode de l'image de base, pas de suffixe
+    opencode = _arg("OPENCODE_VERSION")      # vide : l'opencode de la base, pas de suffixe
     suffix = f"-opencode{opencode}" if opencode else ""
     expected = f"{WORKFLOW['env']['IMAGE']}:{base_tag}-claude{_arg('CLAUDE_VERSION')}{suffix}"
     assert DEFAULT_POD_IMAGE == expected
