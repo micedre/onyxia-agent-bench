@@ -152,3 +152,24 @@ def test_mlflow_log(job, tmp_path, monkeypatch):
     by_trial = {c.data.tags["bench.trial"]: c for c in children}
     assert by_trial["graded__a1"].data.metrics["valid"] == 1.0
     assert by_trial["graded__b4"].info.status == "FAILED"
+
+
+def test_idle_stop_becomes_a_metric(tmp_path):
+    """bench-agent.json d'opencode (bench.agents, opencode_watch) : `idle_stopped` et la duree
+    d'attente deviennent des metriques ; sans le champ (Claude, ancien job), rien."""
+    job = tmp_path / "jobs" / "idle"
+    _trial(job, "graded__a1", config="C0", start="00")
+    _trial(job, "graded__a2", config="C0", start="01")
+    _trial(job, "graded__a3", config="C0", start="02")
+    for name, extra in (("graded__a1", {"idle_stopped": True, "idle_stop": {
+            "idle_s": 300.4, "jobs": [{"kind": "shell"}], "signal": "SIGINT"}}),
+                        ("graded__a2", {"idle_stopped": False, "idle_stop": None})):
+        meta_path = job / name / "agent" / AGENT_META
+        meta_path.write_text(json.dumps({**json.loads(meta_path.read_text()), **extra}))
+    s = ingest(job, TASKS, tmp_path / "out")
+    metrics = {r["trial"]: r["metrics"] for r in s["records"]}
+    assert metrics["graded__a1"]["idle_stopped"] == 1
+    assert metrics["graded__a1"]["idle_stop_s"] == 300.4
+    assert metrics["graded__a2"]["idle_stopped"] == 0 and "idle_stop_s" not in metrics["graded__a2"]
+    assert "idle_stopped" not in metrics["graded__a3"]
+    assert {r["status"] for r in s["records"]} == {"ok"}

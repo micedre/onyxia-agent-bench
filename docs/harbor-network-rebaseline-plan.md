@@ -216,7 +216,7 @@ No merge into `main`, and nothing on other namespaces.
 - [x] Step 4 — k8s sandbox enforces it (per-trial NetworkPolicy, fail closed, rbac, Argo cleanup) (2026-12-18)
 - [x] Step 5 — local sandbox declares the capabilities (not isolated, warned) (2026-12-18)
 - [x] Step 6 — `websearch` denied in C0 (2026-12-18)
-- [ ] Step 7 — background-job hangs stopped (`bench/opencode_watch.py`)
+- [x] Step 7 — background-job hangs stopped (`bench/opencode_watch.py`) (2026-12-18)
 - [ ] Step 8 — docs
 - [ ] Step 9 — push, re-apply, oracle job + Argo check campaign
 - [ ] Step 10 — campaign (4 models, context, C0/C4, 5 seeds)
@@ -311,3 +311,41 @@ Harbor's "enforce or reject": it is a debugging sandbox, not a measuring one.
 **2026-12-18, step 6.** `configs/c0_bare/opencode.json` now sets `"websearch": "deny"` next to
 `webfetch`. `test_layers.py::test_web_tools_are_denied_on_every_rung` renders each rung (C0…C4):
 `websearch` is `deny` everywhere, and `webfetch` stays `deny` or (C4 guardrails) `ask`.
+
+**2026-12-18, step 7: the rule and the default changed from the plan, for reasons found in the data.**
+- **What the data showed.** Measured on the 50 transcripts of `rebaseline-deepseek-4-1-flash-oc261`
+  and on the local opencode 2.5.1 with `tests/fake_llm.py`:
+  - After a turn ends (`step_finish` `stop`), opencode 2.x emits **`background_wait`**, which lists
+    the jobs it waits on (`jobs: [{id, kind, title}]`, `kind` = `shell` or `subagent`).
+  - 17 waits in the 50 trials: 15 on a sub-agent, after which the main session **resumed** 3 to
+    60 s later; one on shell + sub-agent, resumed after 46 s; and the hang (`t03…oGSB5ce`), a wait
+    on a single `shell` (`mlflow server`) with no event until the 2,400 s timeout.
+  - When a background `shell` ends, opencode tells the model (`<background-result kind="shell"
+    …>`), and the model resumes. The tool says so: "You will be notified when it completes".
+  - opencode runs each background job in **its own session**, and stops them itself on SIGINT or
+    SIGTERM (verified: no `sleep` left).
+- **Consequences:**
+  - **The planned rule would cut legitimate work.** It was "`stop` + 60 s without events", which
+    would interrupt sub-agents and short background jobs.
+  - **Rule used:** the last event is a `background_wait` whose jobs are **all `shell`**, followed
+    by `idle_stop_sec` without events. An unknown kind never triggers a stop.
+  - **Default 300 s, not 60:** a background job of a few minutes can finish and the model resume.
+    The hang now costs about stop + 300 s instead of 2,400 s, and `idle_stop_s` lets the report
+    subtract it from `agent_s`.
+- **How it is built:**
+  - `bench/opencode_watch.py` (stdlib) is uploaded to `/tmp/bench-opencode-watch.py` at configure;
+    python3 is required, and checked.
+  - It wraps `opencode run` and relays stdout line by line (the `| tee` stays downstream).
+  - opencode stays in the watcher's process group, so the sandbox kills still reach it, and
+    external signals are forwarded to it.
+  - Stop sequence: SIGINT, then SIGTERM after 10 s, then SIGKILL after 5 s more. It exits 0 and
+    writes `bench-idle-stop.json` (`idle_s`, `jobs`, `signal`, `opencode_rc`).
+  - `bench-agent.json` gets `idle_stop_sec`, `idle_stopped` and `idle_stop`; ingest adds the
+    metrics `idle_stopped` (0/1) and `idle_stop_s`.
+  - `idle_stop_sec=0` runs opencode without the wrapper.
+- **Tests:**
+  - `tests/test_opencode_watch.py`: event rule, stop, sub-agent left alone, activity resets the
+    grace, 0, SIGKILL path, external signal;
+  - `test_harbor_agents.py`: fake opencode on the local sandbox, the bare variant, and a
+    **real-CLI** test (local opencode + fake LLM, background `sleep 617` → stopped, job gone);
+  - `test_harbor_ingest.py`: the metrics.

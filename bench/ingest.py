@@ -177,6 +177,13 @@ def trial_record(trial: Path, tasks: dict[str, TaskSpec]) -> tuple[dict, list[st
     for key in ("memory_peak_bytes", "memory_max_hits", "cgroup_ooms", "oom_kills"):
         if isinstance(meta.get(key), int):
             rec["metrics"][key] = meta[key]
+    # opencode arrete apres n'avoir plus attendu qu'un shell en arriere-plan (opencode_watch) :
+    # son temps d'agent inclut cette attente (`idle_stop_s`)
+    if isinstance(meta.get("idle_stopped"), bool):
+        rec["metrics"]["idle_stopped"] = int(meta["idle_stopped"])
+        idle_s = (meta.get("idle_stop") or {}).get("idle_s")
+        if isinstance(idle_s, (int, float)):
+            rec["metrics"]["idle_stop_s"] = idle_s
     rec.update({"trial": trial.name, "started_at": res.get("started_at"),
                 "exception_type": exc_type, "agent": meta.get("agent"), "model": model,
                 "files_changed": report.get("files_changed", []),

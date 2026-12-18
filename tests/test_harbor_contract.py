@@ -59,7 +59,8 @@ def test_opencode_is_the_2x_agent():
     agent = BenchOpenCode(logs_dir=Path("x"), model_name="onyxia/qwen4-35b-moe",
                           bench_config="C0")
     assert agent.get_version_command() == "opencode --version"
-    assert agent._argv("x")[0] == "opencode"
+    argv = agent._argv("x")
+    assert argv[argv.index("--") + 1] == "opencode"      # derriere bench/opencode_watch.py
     assert agent.parse_version("opencode v2.6.1\n") == "2.6.1"
     for old in ("1.18.29", "opencode v1.18.29"):
         try:

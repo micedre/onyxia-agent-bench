@@ -9,6 +9,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,8 @@ from harbor.models.trial.paths import TrialPaths
 from bench.agents import (
     AGENT_META,
     BENCH_ERROR_POLICY,
+    IDLE_STOP,
+    OPENCODE_WATCH,
     STDERR,
     TRANSCRIPT,
     BenchAgentKilledError,
@@ -120,8 +123,9 @@ def test_error_policies():
 def test_commands_keep_the_layer_permissions(tmp_path):
     oc = BenchOpenCode(logs_dir=tmp_path, model_name=MODEL, bench_config="C4")
     argv = oc._argv("Consigne")
-    assert argv == ["opencode", "run", "--agent", "build", "-m", MODEL, "--format", "json",
-                    "Consigne"]
+    # la commande opencode, derriere la sentinelle des travaux en arriere-plan
+    assert argv[argv.index("--") + 1:] == ["opencode", "run", "--agent", "build", "-m", MODEL,
+                                           "--format", "json", "Consigne"]
     cl = BenchClaudeCode(logs_dir=tmp_path, model_name="claude-opus-5-5", bench_config="C4")
     argv = cl._argv("Consigne")
     assert argv[:3] == ["claude", "-p", "Consigne"]
@@ -156,6 +160,13 @@ if [ "$1" = "--version" ]; then echo "opencode v2.6.1"; exit 0; fi
   (cd "$XDG_CONFIG_HOME/opencode" && find . -type f | sort); } > "$d/seen.txt"
 [ -f "$d/stdout.ndjson" ] && cat "$d/stdout.ndjson"
 echo "erreur factice" >&2
+if [ -f "$d/hang" ]; then      # comme opencode qui attend un travail sans fin en arriere-plan
+  sleep 300 >/dev/null 2>&1 &
+  job=$!
+  echo "$job" > "$d/job.pid"
+  trap 'kill $job; exit 130' INT
+  wait "$job"
+fi
 exit "$(cat "$d/rc")"
 """
 
@@ -246,6 +257,9 @@ def test_local_run_renders_the_rung_globally(tmp_path, fake_opencode):
     assert meta["transcript_from_exec"] is False
     assert meta["layer_files"] == expected and meta["binary_version"] == "2.6.1"
     assert "<instruction>" in meta["argv"] and "Ecris result.txt" not in meta["argv"]
+    # opencode passe par la sentinelle des travaux en arriere-plan (bench/opencode_watch.py)
+    assert meta["argv"][:2] == ["python3", OPENCODE_WATCH] and meta["argv"][3] == "300"
+    assert meta["idle_stopped"] is False and meta["idle_stop"] is None
     # la cle arrive par l'env scope de Harbor : jamais dans ce que l'agent enregistre
     assert "cle-de-test-0123456789" not in (logs / AGENT_META).read_text()
     assert (logs / TRANSCRIPT).read_text() == SAMPLE
@@ -310,6 +324,42 @@ def test_opencode_1x_fails_setup(tmp_path, fake_opencode):
     with pytest.raises(BenchAgentMissingError, match="2.x"):
         _run_agent(tmp_path, agent)
     assert not (bin_dir / "seen.txt").exists()      # jamais lance
+
+
+SHELL_WAIT = json.dumps({"type": "background_wait", "timestamp": 1, "sessionID": "ses_x",
+                         "jobs": [{"id": "sh_1", "kind": "shell", "title": "mlflow server"}]})
+
+
+def test_agent_left_waiting_on_a_background_shell_is_stopped(tmp_path, fake_opencode):
+    """Tour fini, opencode n'attend plus qu'un `shell` sans fin (serveur lance en arriere-plan) :
+    arrete apres `idle_stop_sec`, l'essai est un succes note, et l'arret est enregistre."""
+    bin_dir, set_behaviour = fake_opencode
+    set_behaviour(SAMPLE.rstrip("\n") + "\n" + SHELL_WAIT + "\n", 0)
+    (bin_dir / "hang").write_text("")
+    logs = tmp_path / "logs"
+    agent = BenchOpenCode(logs_dir=logs, model_name=MODEL, bench_config="C0", idle_stop_sec=1)
+    t0 = time.monotonic()
+    _, failure = _run_agent(tmp_path, agent)
+    assert failure is None and time.monotonic() - t0 < 60
+    meta = json.loads((logs / AGENT_META).read_text())
+    assert meta["outcome"] == "ok" and meta["exit_code"] == 0 and meta["idle_stopped"] is True
+    assert meta["idle_stop"]["signal"] == "SIGINT" and meta["idle_stop"]["opencode_rc"] == 130
+    assert meta["idle_stop"]["jobs"][0]["title"] == "mlflow server"
+    assert json.loads((logs / IDLE_STOP).read_text()) == meta["idle_stop"]
+    assert (logs / TRANSCRIPT).read_text().endswith(SHELL_WAIT + "\n")
+    with pytest.raises(ProcessLookupError):       # le faux arrete son travail sur SIGINT
+        os.kill(int((bin_dir / "job.pid").read_text()), 0)
+
+
+def test_idle_stop_zero_runs_opencode_bare(tmp_path, fake_opencode):
+    _, set_behaviour = fake_opencode
+    set_behaviour(SAMPLE, 0)
+    logs = tmp_path / "logs"
+    agent = BenchOpenCode(logs_dir=logs, model_name=MODEL, bench_config="C0", idle_stop_sec=0)
+    _, failure = _run_agent(tmp_path, agent)
+    meta = json.loads((logs / AGENT_META).read_text())
+    assert failure is None and meta["argv"][:2] == ["opencode", "run"]
+    assert "idle_stopped" not in meta
 
 
 def test_autoupdate_stays_off(tmp_path):
@@ -468,3 +518,41 @@ def test_real_opencode_continues_after_a_refusal(tmp_path):
     # les deux barreaux continuent apres le refus et commitent
     for c in (c0, c4):
         assert c[1] and c[2]["functional"] == 1.0
+
+
+# ------------------------------------- travail en arriere-plan sans fin : opencode reel
+@pytest.mark.skipif(_opencode_bin() is None, reason="opencode absent de l'hote")
+def test_real_opencode_waiting_on_a_background_shell_is_stopped(tmp_path, monkeypatch):
+    """Le modele lance un `shell` en arriere-plan qui ne finit pas, puis termine son tour :
+    opencode 2.x attend ce travail (`background_wait`) ; la sentinelle l'arrete, opencode arrete
+    le travail, l'essai est un succes."""
+    binary = _opencode_bin()
+    monkeypatch.setenv("PATH", f"{Path(binary).parent}{os.pathsep}{os.environ['PATH']}")
+    sys.path.insert(0, str(Path(__file__).parent))
+    from fake_llm import FakeLLM
+    marker_cmd = "sleep 617"
+    fake = FakeLLM(steps=[{"tools": ("shell", "bash"),
+                           "args": {"command": marker_cmd, "description": "Serveur",
+                                    "background": True}}]).start()
+    logs = tmp_path / "logs"
+    try:
+        agent = BenchOpenCode(
+            logs_dir=logs, model_name=MODEL, bench_config="C0", idle_stop_sec=2,
+            extra_env={"OPENCODE_ONYXIA_BASE_URL": fake.base_url,
+                       "OPENCODE_ONYXIA_API_KEY": "cle-factice-opencode-0123456789"})
+        t0 = time.monotonic()
+        _, failure = _run_agent(tmp_path, agent)
+        elapsed = time.monotonic() - t0
+    finally:
+        fake.stop()
+    meta = json.loads((logs / AGENT_META).read_text())
+    assert failure is None and elapsed < 120, meta
+    assert meta["idle_stopped"] is True and meta["idle_stop"]["signal"] == "SIGINT"
+    assert [j["kind"] for j in meta["idle_stop"]["jobs"]] == ["shell"]
+    events = [json.loads(line)["type"] for line in (logs / TRANSCRIPT).read_text().splitlines()
+              if line.strip()]
+    assert events[-1] == "background_wait"
+    time.sleep(1)
+    left = subprocess.run(["pgrep", "-f", f"^{marker_cmd}$"], capture_output=True, text=True,
+                          check=False)
+    assert left.stdout.strip() == "", "travail en arriere-plan encore vivant"

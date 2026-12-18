@@ -17,6 +17,10 @@ remplacent :
   fournis par Harbor les court-circuitent. stdout -> /logs/agent/bench-transcript.ndjson ET
   diffuse par l'exec (comme l'ancien driver pod), stderr a part ; `bench-agent.json` decrit ce
   que l'agent a recu et comment il s'est termine ;
+* opencode : `opencode run` passe par bench/opencode_watch.py (televerse au configure), qui
+  l'arrete quand il n'attend plus qu'un `shell` en arriere-plan depuis `idle_stop_sec` (option de
+  l'agent, 300 s ; 0 = jamais, sans enveloppe). Arret note dans `bench-agent.json`
+  (`idle_stopped`, `idle_stop`) et `bench-idle-stop.json` ; le run sort alors avec 0 ;
 * la classification des fins de run, calee sur les statuts de l'ancien harnais (cell_status,
   tag legacy-harness-v0), voir `failure_for()` et `BENCH_ERROR_POLICY`.
 
@@ -80,6 +84,7 @@ from bench.core.common import AGENT_META, AGENT_STDERR, AGENT_TRANSCRIPT
 from bench.core.schema import Transcript
 from bench.core.transcripts import parse_transcript
 from bench.layers import load_ladder, render_claude, render_opencode, tree_digest
+from bench.opencode_watch import DEFAULT_IDLE_STOP_SEC
 from bench.sandbox_k8s import BenchNetworkNotEnforcedError
 
 CONFIGS_DIR = PACKAGE_ROOT / "configs"
@@ -91,6 +96,9 @@ EXIT_CODE = "bench-agent.rc"     # code de sortie de l'agent, a travers le `| te
 OPENCODE_XDG_CONFIG = "/tmp/bench-xdg-config"     # memes chemins que l'ancien driver pod
 OPENCODE_XDG_DATA = "/tmp/bench-xdg-data"
 CLAUDE_CONFIG_DIR = "/tmp/bench-claude-config"
+OPENCODE_WATCH = "/tmp/bench-opencode-watch.py"     # bench/opencode_watch.py, dans le sandbox
+OPENCODE_WATCH_SRC = Path(__file__).resolve().parent / "opencode_watch.py"
+IDLE_STOP = "bench-idle-stop.json"                  # ecrit par opencode_watch s'il arrete l'agent
 
 MAX_ARGV_PROMPT = 100_000   # le prompt passe en argument (comme avant) ; ~128 Kio max sous Linux
 
@@ -351,7 +359,10 @@ class _BenchOptions(InstalledAgentOptions):
 
 
 class BenchOpenCodeOptions(_BenchOptions, OpenCodeV2Options):
-    pass
+    idle_stop_sec: float = Field(
+        default=DEFAULT_IDLE_STOP_SEC, ge=0,
+        description="Arret d'opencode apres ce temps a n'attendre qu'un shell en arriere-plan "
+                    "(bench/opencode_watch.py) ; 0 : jamais.")
 
 
 class BenchClaudeCodeOptions(_BenchOptions, ClaudeCodeOptions):
@@ -491,14 +502,20 @@ class _BenchAgent:
                     out[key] = int(parts[1])
         return out
 
-    async def _fetch(self, environment: BaseEnvironment, name: str) -> str:
+    async def _fetch(self, environment: BaseEnvironment, name: str, *,
+                     optional: bool = False) -> str:
         local = self.logs_dir / name
         try:
             await environment.download_file((AGENT_LOGS / name).as_posix(), local)
         except Exception as e:  # noqa: BLE001 - fichier absent si l'agent n'a meme pas demarre
-            self.logger.warning(f"{name} non recupere : {e}")
+            if not optional:
+                self.logger.warning(f"{name} non recupere : {e}")
             return ""
         return local.read_text(encoding="utf-8", errors="replace")
+
+    async def _run_extras(self, environment: BaseEnvironment) -> dict[str, Any]:
+        """Champs propres a un agent, ajoutes a `bench-agent.json` apres le run."""
+        return {}
 
     async def run(self, instruction: str, environment: BaseEnvironment,
                   context: AgentContext) -> None:
@@ -541,7 +558,8 @@ class _BenchAgent:
             argv=shown, env=self._env(), exit_code=result.return_code, agent_s=agent_s,
             assistant_turns=transcript.assistant_turns, tokens_total=transcript.tokens_total,
             outcome=type(failure).__name__ if failure else "ok",
-            transcript_from_exec=streamed, **await self._memory(environment))
+            transcript_from_exec=streamed, **await self._run_extras(environment),
+            **await self._memory(environment))
         try:
             await self._write_meta(environment, meta)
         except Exception as e:  # noqa: BLE001 - la classification prime sur le televersement
@@ -597,11 +615,41 @@ class BenchOpenCode(_BenchAgent, OpenCodeV2):
     def _render(self, dest: Path) -> dict[str, str]:
         return render_opencode(self._config, self._configs_dir, self._base, dest, self.model_name)
 
+    @property
+    def _watched(self) -> bool:
+        return self.options.idle_stop_sec > 0
+
+    async def configure(self, environment: BaseEnvironment) -> None:
+        await super().configure(environment)
+        if not self._watched:
+            return
+        probe = await environment.exec("command -v python3")
+        if probe.return_code != 0:
+            raise BenchAgentMissingError(
+                "python3 absent de l'environnement (bench/opencode_watch.py ; "
+                "idle_stop_sec=0 pour s'en passer)")
+        await environment.upload_file(OPENCODE_WATCH_SRC, OPENCODE_WATCH)
+
     def _argv(self, instruction: str) -> list[str]:
         # --agent build : sans lui, opencode retombe sur `default_agent` ("plan" dans la config
         # onyxia, qui refuse toute edition).
-        return ["opencode", "run", "--agent", "build", "-m", self.model_name, "--format", "json",
+        argv = ["opencode", "run", "--agent", "build", "-m", self.model_name, "--format", "json",
                 instruction]
+        if not self._watched:
+            return argv
+        return ["python3", OPENCODE_WATCH, "--idle-stop-sec", f"{self.options.idle_stop_sec:g}",
+                "--marker", (AGENT_LOGS / IDLE_STOP).as_posix(), "--", *argv]
+
+    async def _run_extras(self, environment: BaseEnvironment) -> dict[str, Any]:
+        if not self._watched:
+            return {}
+        raw = await self._fetch(environment, IDLE_STOP, optional=True)
+        try:
+            stop = json.loads(raw) if raw.strip() else None
+        except ValueError:
+            stop = {"unreadable": raw[:_MSG_MAX]}
+        return {"idle_stop_sec": self.options.idle_stop_sec, "idle_stopped": stop is not None,
+                "idle_stop": stop}
 
     def _env(self) -> dict[str, str]:
         # XDG_CONFIG_HOME isole aussi la config opencode-onyxia cuite dans l'image (~/.config).
