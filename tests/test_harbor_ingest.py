@@ -124,7 +124,8 @@ def test_statuses_validity_and_summary(job, tmp_path):
 def test_status_map_covers_bench_errors():
     from bench.agents import BENCH_ERROR_POLICY
     for name in BENCH_ERROR_POLICY:
-        assert STATUS_BY_EXCEPTION[name] in ("never_ran", "oom")
+        # `error` : defaillance du harnais (NetworkPolicy non appliquee), hors moyennes aussi
+        assert STATUS_BY_EXCEPTION[name] in ("never_ran", "oom", "error")
 
 
 def test_mlflow_log(job, tmp_path, monkeypatch):

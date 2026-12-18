@@ -80,6 +80,7 @@ from bench.core.common import AGENT_META, AGENT_STDERR, AGENT_TRANSCRIPT
 from bench.core.schema import Transcript
 from bench.core.transcripts import parse_transcript
 from bench.layers import load_ladder, render_claude, render_opencode, tree_digest
+from bench.sandbox_k8s import BenchNetworkNotEnforcedError
 
 CONFIGS_DIR = PACKAGE_ROOT / "configs"
 AGENT_LOGS = EnvironmentPaths.agent_dir            # /logs/agent
@@ -122,6 +123,8 @@ BENCH_ERROR_POLICY: dict[str, dict[str, bool]] = {
     BenchAgentNoOutputError.__name__: _EXCLUDED,
     BenchAgentKilledError.__name__: _EXCLUDED,
     ApiUsageLimitError.__name__: _EXCLUDED,
+    # NetworkPolicy non appliquee : l'agent aurait eu le reseau ouvert (sandbox_k8s)
+    BenchNetworkNotEnforcedError.__name__: _EXCLUDED,
 }
 
 # Formulations constatees que les motifs de Harbor ne couvrent pas (fichiers d'exemple dans

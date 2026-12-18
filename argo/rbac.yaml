@@ -5,7 +5,7 @@
 # pod de workflow, au seul ServiceAccount `argo-workflows`. Un ServiceAccount a nous ne pourrait pas
 # le recevoir : Kubernetes interdit d'accorder un droit qu'on ne detient pas soi-meme ("attempting to
 # grant RBAC permissions not currently held"), et le ClusterRole `admin` ne le contient pas. On
-# ajoute donc NOTRE Role a ce ServiceAccount, ce qui est permis (il ne couvre que Jobs et Pods).
+# ajoute donc NOTRE Role a ce ServiceAccount, ce qui est permis (Jobs, Pods, NetworkPolicies).
 # Consequence : tous les workflows du namespace lances avec `argo-workflows` heritent de ces droits.
 # Les pods d'essai, eux, tournent avec le SA `default` et ne les ont pas.
 #
@@ -13,6 +13,8 @@
 #   apply / delete / get / wait / list   Jobs, Pods          -> un Job ephemere par sandbox (agent, verifier)
 #   exec                                  pods/exec           -> pousser le workspace, lancer l'agent, le rapatrier
 #   get / list                            events, resourcequotas -> diagnostic d'un pod jamais pret
+#   apply / delete                        networkpolicies     -> la sortie reseau de chaque essai (creee avant
+#                                                               le Job, rattachee a lui ensuite : patch)
 #
 # Aucun droit sur les Secrets : le Secret des identifiants est monte dans le pod orchestrateur par
 # `envFrom` (resolu par le kubelet, pas par ce SA), et les cles de l'agent passent par l'env des
@@ -44,6 +46,9 @@ rules:
   - apiGroups: [""]
     resources: ["events", "resourcequotas"]
     verbs: ["get", "list"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["create", "get", "list", "patch", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

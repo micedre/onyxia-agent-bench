@@ -283,7 +283,8 @@ def test_preflight_checks_rights_and_deletes_nothing(fake_kubectl):
                for a in calls if a[:2] == ["auth", "can-i"]}
     # sous-ressource par --subresource : `pods/exec` voudrait dire « le pod nomme exec »
     assert checked == {("create", "jobs"), ("delete", "jobs"),
-                       ("create", "pods", "--subresource=exec")}
+                       ("create", "pods", "--subresource=exec"),
+                       *((v, "networkpolicies") for v in ("get", "create", "patch", "delete"))}
     assert all(a[:2] == ["auth", "can-i"] for a in calls)     # aucun menage, aucun autre appel
 
 
@@ -345,3 +346,171 @@ def test_container_death_is_recorded_before_deletion(tmp_path):
     assert "reason=OOMKilled exitCode=137" in text and "node=boss15" in text
     assert "qos=Burstable" in text
     assert calls[0][:4] == ["kubectl", "get", "pod", "pod-1"]
+
+
+# ---------------------------------------------------------------- phase 8 : reseau des essais
+GATEWAY = "llm.example.org"
+
+
+def _policy(mode: str, hosts: list[str] | None = None):
+    from harbor.models.task.config import NetworkMode, NetworkPolicy
+    return NetworkPolicy(network_mode=NetworkMode(mode), allowed_hosts=hosts or [])
+
+
+@pytest.fixture
+def network(monkeypatch, tmp_path):
+    """DNS et resolution figes, controle de la politique remis a zero."""
+    resolv = tmp_path / "resolv.conf"
+    resolv.write_text("search ns.svc.cluster.local\nnameserver 169.254.25.10\n"
+                      "nameserver fd00::a\noptions ndots:5\n")
+    monkeypatch.setattr(sk, "RESOLV_CONF", resolv)
+    monkeypatch.setattr(sk, "resolve_ipv4", lambda host: {GATEWAY: ["192.0.2.10", "192.0.2.11"]}
+                        .get(host, []))
+    monkeypatch.setattr(OnyxiaK8sEnvironment, "_network_verified", False)
+    monkeypatch.setattr(OnyxiaK8sEnvironment, "_network_broken", None)
+
+
+def test_dns_servers_reads_ipv4_nameservers(network):
+    assert sk.dns_servers() == ["169.254.25.10"]
+
+
+def test_harbor_accepts_restricted_tasks_and_merges_the_phases(tmp_path, network):
+    """Sandbox statique : Harbor lui passe la base de la tache (`no-network`) et la phase agent
+    (`allowlist` + hote du job) ; il en garde la plus large. Le verifier reste sans reseau. Un
+    joker (non pris en charge) est refuse par Harbor, pas ignore."""
+    agent = _env(tmp_path, role="agent", network_policy=_policy("no-network"),
+                 phase_network_policies=[_policy("allowlist", [GATEWAY])])
+    assert agent.network_policy == _policy("allowlist", [GATEWAY])
+    verifier = _env(tmp_path, role="verifier", network_policy=_policy("no-network"),
+                    phase_network_policies=[_policy("no-network")])
+    assert verifier.network_policy == _policy("no-network")
+    with pytest.raises(ValueError, match="wildcard"):
+        _env(tmp_path, role="agent", network_policy=_policy("allowlist", ["*.example.org"]))
+
+
+def test_network_policy_by_mode(tmp_path, network):
+    agent = _env(tmp_path, role="agent",
+                 network_policy=_policy("allowlist", [GATEWAY, "198.51.100.7", "203.0.113.0/24"]))
+    pol = agent._k8s_network_policy()
+    assert pol["kind"] == "NetworkPolicy" and pol["metadata"]["name"] == agent._job_name
+    assert pol["metadata"]["labels"] == agent._manifest()["metadata"]["labels"]   # menage Argo
+    spec = pol["spec"]
+    assert spec["podSelector"] == {"matchLabels": {"job-name": agent._job_name}}
+    assert spec["policyTypes"] == ["Ingress", "Egress"] and "ingress" not in spec  # aucune entree
+    dns, hosts = spec["egress"]
+    assert dns["to"][0] == {"ipBlock": {"cidr": "169.254.25.10/32"}} and dns["to"][1] == sk.KUBE_DNS_PEER
+    assert {p["port"] for p in dns["ports"]} == {53}
+    assert [b["ipBlock"]["cidr"] for b in hosts["to"]] == [
+        "192.0.2.10/32", "192.0.2.11/32", "198.51.100.7/32", "203.0.113.0/24"]
+    assert "ports" not in hosts               # Harbor autorise un hote, pas un port
+    verifier = _env(tmp_path, role="verifier", network_policy=_policy("no-network"))
+    assert verifier._k8s_network_policy()["spec"]["egress"] == []     # ni DNS ni rien
+    assert _env(tmp_path, role="agent")._k8s_network_policy() is None  # public : pas de politique
+    unknown = _env(tmp_path, role="agent", network_policy=_policy("allowlist", ["nx.example"]))
+    with pytest.raises(RuntimeError, match="nx.example"):
+        unknown._k8s_network_policy()
+
+
+def _started_env(tmp_path, monkeypatch, *, policy, probe="FERME 10.0.0.1:443",
+                 fail_on=None):
+    """Sandbox dont kubectl, l'attente du pod et les exec sont simules ; renvoie (env, journal)."""
+    from harbor.environments.base import ExecResult
+    env = _env(tmp_path, role="agent", network_policy=policy)
+    log: list[tuple] = []
+
+    def apply(manifest, **kw):
+        kind = manifest["kind"]
+        owned = bool(manifest["metadata"].get("ownerReferences"))
+        log.append(("apply", kind, owned))
+        if kind == fail_on:
+            raise RuntimeError(f"{kind} refuse")
+        return {"metadata": {"uid": "uid-1"}} if kind == "Job" else {}
+    monkeypatch.setattr(sk, "kubectl_apply", apply)
+    monkeypatch.setattr(sk, "kubectl_delete", lambda kind, name, ns, **kw: log.append(("delete", kind)))
+    monkeypatch.setattr(sk, "wait_pod_ready", lambda *a: "pod-1")
+
+    async def fake_run(argv, **kw):
+        log.append(("run", argv[1], argv[2]))
+        return 0, b"", b""
+
+    async def fake_exec(command, **kw):
+        if command == sk.NETWORK_PROBE:
+            log.append(("probe",))
+            return ExecResult(stdout=probe + "\n", stderr="", return_code=0)
+        return ExecResult(stdout="", stderr="", return_code=0)
+
+    async def nothing(*a, **kw):
+        return None
+    env._run = fake_run
+    env.exec = fake_exec
+    env._seed_workspace = nothing
+    env._record_container_death = nothing
+    return env, log
+
+
+def test_policy_comes_before_the_job_then_is_attached_to_it(tmp_path, monkeypatch, network):
+    env, log = _started_env(tmp_path, monkeypatch, policy=_policy("allowlist", [GATEWAY]))
+    asyncio.run(env.start(force_build=False))
+    applies = [e for e in log if e[0] == "apply"]
+    assert applies == [("apply", "NetworkPolicy", False), ("apply", "Job", False),
+                       ("apply", "NetworkPolicy", True)]      # rattachee au Job (TTL)
+    assert ("probe",) in log and OnyxiaK8sEnvironment._network_verified
+    asyncio.run(env.stop(delete=True))
+    assert log[-1] == ("delete", "networkpolicy")
+    # une fois verifie, plus de controle dans ce processus
+    env2, log2 = _started_env(tmp_path, monkeypatch, policy=_policy("allowlist", [GATEWAY]))
+    asyncio.run(env2.start(force_build=False))
+    assert ("probe",) not in log2
+
+
+def test_public_task_gets_no_policy_and_no_probe(tmp_path, monkeypatch, network):
+    env, log = _started_env(tmp_path, monkeypatch, policy=_policy("public"))
+    asyncio.run(env.start(force_build=False))
+    asyncio.run(env.stop(delete=True))
+    assert [e for e in log if e[0] in ("apply", "probe", "delete")] == [("apply", "Job", False)]
+
+
+def test_policy_refused_means_no_job(tmp_path, monkeypatch, network):
+    from harbor.trial.errors import EnvironmentStartTimeoutError
+    env, log = _started_env(tmp_path, monkeypatch, policy=_policy("no-network"),
+                            fail_on="NetworkPolicy")
+    with pytest.raises(EnvironmentStartTimeoutError, match="NetworkPolicy"):
+        asyncio.run(env.start(force_build=False))
+    assert ("apply", "Job", False) not in log
+
+
+def test_job_refused_removes_the_policy(tmp_path, monkeypatch, network):
+    from harbor.trial.errors import EnvironmentStartTimeoutError
+    env, log = _started_env(tmp_path, monkeypatch, policy=_policy("no-network"), fail_on="Job")
+    with pytest.raises(EnvironmentStartTimeoutError, match="Job"):
+        asyncio.run(env.start(force_build=False))
+    assert log[-1] == ("delete", "networkpolicy")
+
+
+def test_policy_not_enforced_stops_this_and_every_later_trial(tmp_path, monkeypatch, network):
+    """Le cluster n'applique pas la NetworkPolicy (l'API Kubernetes repond) : l'essai s'arrete
+    (Job et politique supprimes), et tous les suivants du processus avant meme leur Job."""
+    from bench.agents import BENCH_ERROR_POLICY
+    from bench.ingest import STATUS_BY_EXCEPTION
+    env, log = _started_env(tmp_path, monkeypatch, policy=_policy("allowlist", [GATEWAY]),
+                            probe="OUVERT 10.0.0.1:443")
+    with pytest.raises(sk.BenchNetworkNotEnforcedError, match="OUVERT"):
+        asyncio.run(env.start(force_build=False))
+    assert ("run", "delete", "job") in log and ("delete", "networkpolicy") in log
+    env2, log2 = _started_env(tmp_path, monkeypatch, policy=_policy("no-network"))
+    with pytest.raises(sk.BenchNetworkNotEnforcedError):
+        asyncio.run(env2.start(force_build=False))
+    assert not [e for e in log2 if e[0] == "apply"]
+    # ni nouvel essai ni note, statut `error` (defaillance du harnais, hors moyennes)
+    name = sk.BenchNetworkNotEnforcedError.__name__
+    assert BENCH_ERROR_POLICY[name] == {"should_retry": False, "should_grade": False,
+                                        "has_valid_reward": False}
+    assert STATUS_BY_EXCEPTION[name] == "error"
+
+
+def test_network_probe_reports_open_or_closed_with_the_local_sh(tmp_path):
+    """Le controle lui-meme (bash /dev/tcp) : FERME sur un port local sans ecoute."""
+    r = subprocess.run(["sh", "-c", sk.NETWORK_PROBE], capture_output=True, text=True,
+                       env={**os.environ, "KUBERNETES_SERVICE_HOST": "127.0.0.1",
+                            "KUBERNETES_SERVICE_PORT": "9"}, timeout=30, check=False)
+    assert r.stdout.startswith("FERME 127.0.0.1:9")

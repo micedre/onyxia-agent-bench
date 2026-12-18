@@ -213,7 +213,7 @@ No merge into `main`, and nothing on other namespaces.
 - [x] Step 1 — cluster probe (NetworkPolicy by IP, gateway reachable, rest blocked, opencode startup) (2026-12-18)
 - [ ] Step 2 — tasks declare `network_mode` (`no-network` + `[agent] allowlist`)
 - [x] Step 3 — `bench job` adds the model host (`agents[].extra_allowed_hosts`) (2026-12-18)
-- [ ] Step 4 — k8s sandbox enforces it (per-trial NetworkPolicy, fail closed, rbac, Argo cleanup)
+- [x] Step 4 — k8s sandbox enforces it (per-trial NetworkPolicy, fail closed, rbac, Argo cleanup) (2026-12-18)
 - [ ] Step 5 — local sandbox declares the capabilities (not isolated, warned)
 - [ ] Step 6 — `websearch` denied in C0
 - [ ] Step 7 — background-job hangs stopped (`bench/opencode_watch.py`)
@@ -248,3 +248,31 @@ green.
 `build_jobs` puts it in every agent's `extra_allowed_hosts`. Missing or not http(s) → `ValueError`,
 turned into a clean `bench job` exit before any file is written. `build_jobs(environ=…)` for
 tests. While tasks are still public, Harbor logs that the run's hosts are ignored.
+
+**2026-12-18, step 4.** `bench/sandbox_k8s.py`:
+- **Capabilities:** `disable_internet`, `network_allowlist`, hostnames, IPv4 addresses and IPv4 CIDRs.
+  Harbor refuses a wildcard (tested).
+- **Policy built from `self.network_policy`:** Harbor's static inference, i.e. the broadest of the
+  task baseline and the agent phase.
+  - One NetworkPolicy per trial, named like the Job, selecting the controller's `job-name` label.
+  - No ingress.
+  - Egress for `allowlist`: the IPv4 `/etc/resolv.conf` nameservers as /32, plus a kube-dns selector,
+    on port 53; then the allowed hosts resolved at start (logged), IP literals and CIDRs as given,
+    on all ports.
+  - Egress for `no-network`: empty.
+- **Start order:**
+  1. the policy is applied before the Job;
+  2. the Job is applied with `-o json`, which returns its uid;
+  3. the policy is re-applied with `ownerReferences` pointing to the Job.
+- **Failures:**
+  - a policy that can't be created → `EnvironmentStartTimeoutError`, and no Job;
+  - a Job that can't be created → the policy is deleted;
+  - `stop()` deletes the policy as well.
+- **Self-check:** once per process, in the first restricted pod, `NETWORK_PROBE` (bash `/dev/tcp`
+  to `$KUBERNETES_SERVICE_HOST`, 3 s) must print `FERME`. Otherwise:
+  - the trial stops, and every later `start()` in the process raises `BenchNetworkNotEnforcedError`;
+  - that error is no-retry and no-grade (`BENCH_ERROR_POLICY`), with status `error`.
+- **Preflight:** also checks get/create/patch/delete networkpolicies.
+- `argo/rbac.yaml` grants them; the Argo `onExit` deletes `jobs,networkpolicies` by campaign.
+- A method named `_network_policy` would have collided with `BaseEnvironment`'s attribute of the same
+  name, hence `_k8s_network_policy`.

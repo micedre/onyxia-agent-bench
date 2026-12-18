@@ -47,6 +47,7 @@ STATUS_BY_EXCEPTION: dict[str | None, str] = {
     "ModelNotFoundError": "never_ran",
     "ApiUsageLimitError": "never_ran",
     "EnvironmentStartTimeoutError": "never_ran",
+    "BenchNetworkNotEnforcedError": "error",
     "CancelledError": "cancelled",
 }
 MSG_MAX = 300

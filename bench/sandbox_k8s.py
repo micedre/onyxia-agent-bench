@@ -22,6 +22,13 @@ Points d'attention (cf. docs/harbor-rewrite-plan.md) :
   l'utilisateur de l'image, et /logs, /tests, /solution, /opt/bench-lib sont des emptyDir
   (inscriptibles par tous) pour que ces operations reussissent quand meme.
 * Aucun secret en ligne de commande : l'env de `exec()` et la commande passent par stdin.
+* Reseau : la politique de Harbor (`network_mode` de la tache, `extra_allowed_hosts` du job, cf.
+  harbor/trial/network_policy.py) devient une NetworkPolicy par essai, creee AVANT le Job (aucun
+  pod ne tourne ouvert) et rattachee a lui : `no-network` = aucune sortie ; `allowlist` = le DNS
+  du cluster et les IPv4 des hotes autorises, resolues ici au demarrage. Filtrage PAR IP : un
+  hote derriere une IP partagee (l'ingress de la plateforme, qui porte aussi la passerelle LLM)
+  ouvre tout ce que sert cette IP (cf. README). Le premier pod restreint de chaque processus
+  verifie que la politique s'applique (API Kubernetes injoignable), sinon tout s'arrete.
 * Annulation (timeout agent) : le processus distant est tue par groupe de processus.
 """
 from __future__ import annotations
@@ -29,17 +36,19 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import ipaddress
 import json
 import re
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import tarfile
 import tempfile
 import time
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, ClassVar
 
 from harbor.environments.base import BaseEnvironment, ExecResult
 from harbor.environments.capabilities import (
@@ -47,6 +56,11 @@ from harbor.environments.capabilities import (
     EnvironmentResourceCapabilities,
 )
 from harbor.environments.options import EnvironmentOptions
+from harbor.models.task.config import (
+    NetworkAllowlistEntryType,
+    NetworkMode,
+    classify_network_allowlist_entry,
+)
 from harbor.models.trial.config import ResourceMode
 from harbor.trial.errors import EnvironmentStartTimeoutError
 from pydantic import Field
@@ -98,6 +112,26 @@ LABEL_SESSION = "bench/session"
 # Campagne : tous les jobs Harbor d'un meme `bench job` (t11 part dans un job a part, avec son
 # propre bench/run-id). Sert au menage de fin de workflow Argo (argo/harbor-workflowtemplate.yaml).
 LABEL_CAMPAIGN = "bench/campaign"
+# Label que le controleur Job pose sur ses pods : selecteur de la NetworkPolicy de l'essai.
+LABEL_JOB_NAME = "job-name"
+
+RESOLV_CONF = Path("/etc/resolv.conf")
+# DNS des pods d'essai (dnsPolicy ClusterFirst) : les serveurs de /etc/resolv.conf de
+# l'orchestrateur, pod du meme cluster - sur Onyxia, NodeLocal DNS (169.254.25.10), qu'aucun
+# selecteur de pods ne designe ; plus CoreDNS/kube-dns, cas general.
+KUBE_DNS_PEER = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
+                 "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}}
+DNS_PORTS = [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]
+# Controle de la politique dans un pod restreint : l'API Kubernetes (toujours dans l'env d'un
+# conteneur, hors de toute liste blanche) doit etre injoignable.
+NETWORK_PROBE = ('h="${KUBERNETES_SERVICE_HOST:-1.1.1.1}"; p="${KUBERNETES_SERVICE_PORT:-443}"; '
+                 'if timeout 3 bash -c "exec 3<>/dev/tcp/$h/$p" 2>/dev/null; '
+                 'then echo "OUVERT $h:$p"; else echo "FERME $h:$p"; fi')
+
+
+class BenchNetworkNotEnforcedError(RuntimeError):
+    """La NetworkPolicy d'un essai n'est pas appliquee (CNI qui l'ignore ?) : l'agent aurait eu
+    le reseau ouvert. Ni nouvel essai ni note (agents.BENCH_ERROR_POLICY), statut `error`."""
 
 # Dossiers que Harbor (ou nos scripts) ecrit hors du workspace : emptyDir monte a cet endroit.
 EMPTYDIR_MOUNTS = (LOGS_DIR, "/tests", "/solution", LIB_DIR)
@@ -180,11 +214,82 @@ def _kubectl(args: list[str], *, input_bytes: bytes | None = None,
     return r
 
 
-def kubectl_apply(manifest: dict, *, timeout: float = 30) -> None:
+def kubectl_apply(manifest: dict, *, timeout: float = 30) -> dict:
     """Cree/actualise un objet via `kubectl apply -f -`, manifeste passe par stdin (jamais en
-    argument de commande)."""
-    _kubectl(["apply", "-f", "-"], input_bytes=json.dumps(manifest).encode("utf-8"),
-             timeout=timeout)
+    argument de commande). Renvoie l'objet tel que cree ({} si kubectl ne l'affiche pas)."""
+    r = _kubectl(["apply", "-f", "-", "-o", "json"],
+                 input_bytes=json.dumps(manifest).encode("utf-8"), timeout=timeout)
+    try:
+        return json.loads(r.stdout or b"{}")
+    except ValueError:
+        return {}
+
+
+def dns_servers(path: Path | None = None) -> list[str]:
+    """Serveurs DNS IPv4 de /etc/resolv.conf (ceux des pods d'essai : meme cluster)."""
+    try:
+        lines = (path or RESOLV_CONF).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "nameserver":
+            try:
+                if ipaddress.ip_address(parts[1]).version == 4:
+                    out.append(parts[1])
+            except ValueError:
+                continue
+    return out
+
+
+def resolve_ipv4(host: str) -> list[str]:
+    infos = socket.getaddrinfo(host, None, family=socket.AF_INET, type=socket.SOCK_STREAM)
+    return sorted({str(info[4][0]) for info in infos})
+
+
+def allowlist_cidrs(hosts: list[str], resolve=None) -> dict[str, list[str]]:
+    """{entree : [CIDR IPv4]} : un nom -> ses adresses resolues ICI (une IP qui change en cours
+    d'essai n'est pas suivie), une adresse -> /32, une plage telle quelle. Un nom sans adresse
+    est une erreur : l'agent n'aurait pas sa destination."""
+    resolve = resolve or resolve_ipv4
+    out: dict[str, list[str]] = {}
+    for host in hosts:
+        kind = classify_network_allowlist_entry(host)
+        if kind == NetworkAllowlistEntryType.IPV4_ADDRESS:
+            out[host] = [f"{host}/32"]
+        elif kind == NetworkAllowlistEntryType.IPV4_CIDR:
+            out[host] = [host]
+        elif kind == NetworkAllowlistEntryType.HOSTNAME:
+            try:
+                ips = resolve(host)
+            except OSError as e:
+                raise RuntimeError(f"{host} : resolution DNS impossible ({e})") from e
+            if not ips:
+                raise RuntimeError(f"{host} : aucune adresse IPv4")
+            out[host] = [f"{ip}/32" for ip in ips]
+        else:   # Harbor les refuse avant (capabilities) ; garde-fou
+            raise ValueError(f"entree de liste blanche non prise en charge : {host} ({kind.value})")
+    return out
+
+
+def network_policy_manifest(name: str, namespace: str, labels: dict[str, str],
+                            mode: NetworkMode, cidrs: list[str],
+                            dns: list[str]) -> dict | None:
+    """NetworkPolicy des pods du Job `name` (None si `public`) : aucune entree ; en sortie,
+    rien (`no-network`) ou le DNS et les CIDR autorises (`allowlist`)."""
+    if mode == NetworkMode.PUBLIC:
+        return None
+    egress: list[dict[str, Any]] = []
+    if mode == NetworkMode.ALLOWLIST:
+        egress.append({"to": [*({"ipBlock": {"cidr": f"{ip}/32"}} for ip in dns), KUBE_DNS_PEER],
+                       "ports": DNS_PORTS})
+        if cidrs:
+            egress.append({"to": [{"ipBlock": {"cidr": c}} for c in sorted(set(cidrs))]})
+    return {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+            "metadata": {"name": name, "namespace": namespace, "labels": labels},
+            "spec": {"podSelector": {"matchLabels": {LABEL_JOB_NAME: name}},
+                     "policyTypes": ["Ingress", "Egress"], "egress": egress}}
 
 
 def kubectl_delete(kind: str, name: str, namespace: str, *, timeout: float = 30) -> None:
@@ -302,6 +407,10 @@ _REMOTE_KILL = (
 
 class OnyxiaK8sEnvironment(BaseEnvironment):
     options_model = OnyxiaK8sOptions
+    # Controle de la NetworkPolicy, une fois par processus (cf. _check_network_enforced) ; un
+    # echec arrete tous les essais suivants du processus.
+    _network_verified: ClassVar[bool] = False
+    _network_broken: ClassVar[str | None] = None
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -312,6 +421,7 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
             raise ValueError("namespace k8s introuvable : passer --ek namespace=<ns>")
         self._job_name = k8s_job_name(self.session_id)
         self._pod_name: str | None = None
+        self._has_network_policy = False
         self.role = detect_role(self.session_id)
 
     # ------------------------------------------------------------------ Harbor metadata
@@ -321,7 +431,11 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
 
     @property
     def capabilities(self) -> EnvironmentCapabilities:
-        return EnvironmentCapabilities()
+        # Politique fixee au demarrage (NetworkPolicy du pod) : pas de changement en cours
+        # d'essai ; noms resolus en IPv4 ici, pas de joker ni d'IPv6.
+        return EnvironmentCapabilities(
+            disable_internet=True, network_allowlist=True, network_allowlist_hostnames=True,
+            network_allowlist_ipv4_addresses=True, network_allowlist_ipv4_cidrs=True)
 
     @classmethod
     def resource_capabilities(cls) -> EnvironmentResourceCapabilities:
@@ -388,7 +502,9 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         # `kubectl auth can-i create pods/exec` lit « le pod NOMME exec » : une sous-ressource
         # se demande par --subresource (constate en phase 6 avec le compte de service d'Argo,
         # qui n'a pas le droit de creer des pods ; le test sous un compte d'admin passait).
-        rights = [("create", "jobs", None), ("delete", "jobs", None), ("create", "pods", "exec")]
+        rights = [("create", "jobs", None), ("delete", "jobs", None), ("create", "pods", "exec"),
+                  *((verb, "networkpolicies", None) for verb in ("get", "create", "patch",
+                                                                  "delete"))]
         for verb, res, sub in rights:
             argv = ["kubectl", "auth", "can-i", verb, res, "-n", ns]
             if sub:
@@ -399,9 +515,9 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
                                  f"-> {r.stdout.strip() or r.stderr.strip()}")
 
     # ------------------------------------------------------------------ cycle de vie
-    def _manifest(self) -> dict:
+    def _labels(self) -> dict[str, str]:
         opts = self._opts
-        labels = {
+        return {
             LABEL_APP: APP_VALUE,
             LABEL_RUN_ID: self.run_label,
             LABEL_ROLE: self.role,
@@ -409,6 +525,23 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
             LABEL_CAMPAIGN: sanitize_label(opts.campaign) if opts.campaign else self.run_label,
             "bench/task": sanitize_label(self.environment_name),
         }
+
+    def _k8s_network_policy(self) -> dict | None:
+        """NetworkPolicy de cet essai d'apres la politique de Harbor (None : reseau ouvert).
+        Resout les noms autorises (bloquant : a appeler hors de la boucle)."""
+        policy = self.network_policy
+        cidrs: list[str] = []
+        if policy.network_mode == NetworkMode.ALLOWLIST:
+            resolved = allowlist_cidrs(list(policy.allowed_hosts))
+            for host, blocks in resolved.items():
+                self.logger.info(f"reseau {self.role} : {host} -> {', '.join(blocks)}")
+                cidrs += blocks
+        return network_policy_manifest(self._job_name, self._namespace, self._labels(),
+                                       policy.network_mode, cidrs, dns_servers())
+
+    def _manifest(self) -> dict:
+        opts = self._opts
+        labels = self._labels()
         container: dict[str, Any] = {
             "name": "cell",
             "image": self.image,
@@ -470,11 +603,25 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
                                 "(activeDeadlineSeconds/TTL prennent le relais)")
 
     async def start(self, force_build: bool) -> None:
+        cls = type(self)
+        if cls._network_broken:
+            raise BenchNetworkNotEnforcedError(cls._network_broken)
         await self._delete_job(timeout_sec=60)
+        # NetworkPolicy AVANT le Job : le pod est filtre des sa creation.
         try:
-            await asyncio.to_thread(kubectl_apply, self._manifest())
+            policy = await asyncio.to_thread(self._k8s_network_policy)
+            if policy is not None:
+                await asyncio.to_thread(kubectl_apply, policy)
+                self._has_network_policy = True
         except RuntimeError as e:
+            raise EnvironmentStartTimeoutError(f"NetworkPolicy k8s non creee : {e}") from e
+        try:
+            job = await asyncio.to_thread(kubectl_apply, self._manifest())
+        except RuntimeError as e:
+            await self._delete_network_policy()
             raise EnvironmentStartTimeoutError(f"creation du Job k8s echouee : {e}") from e
+        if policy is not None:
+            await self._attach_network_policy(policy, job)
         try:
             self._pod_name = await asyncio.to_thread(
                 wait_pod_ready, self._job_name, self._namespace,
@@ -499,6 +646,8 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         res = await self.exec("mkdir -p " + " ".join(shlex.quote(d) for d in dirs), cwd="/")
         if res.return_code != 0:
             raise RuntimeError(f"creation de {workdir} impossible : {res.stderr}")
+        if self._has_network_policy:
+            await self._check_network_enforced()
         if self.role == ROLE_AGENT:
             await self._seed_workspace(workdir)
         else:
@@ -515,11 +664,51 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
             lib = await asyncio.to_thread(write_lib, Path(tmp))
             await self.upload_dir(lib, LIB_DIR)
 
+    async def _attach_network_policy(self, policy: dict, job: dict) -> None:
+        """Rattache la NetworkPolicy au Job (ownerReferences) : le ramasse-miettes la supprime
+        avec lui (TTL), meme si ce processus meurt. Best effort : stop() la supprime aussi."""
+        uid = (job.get("metadata") or {}).get("uid")
+        if not uid:
+            return
+        owned = json.loads(json.dumps(policy))
+        owned["metadata"]["ownerReferences"] = [
+            {"apiVersion": "batch/v1", "kind": "Job", "name": self._job_name, "uid": uid}]
+        try:
+            await asyncio.to_thread(kubectl_apply, owned)
+        except RuntimeError as e:
+            self.logger.warning(f"NetworkPolicy {self._job_name} non rattachee au Job : {e}")
+
+    async def _check_network_enforced(self) -> None:
+        """Une fois par processus, dans le premier pod restreint : l'API Kubernetes doit etre
+        injoignable. Sinon la NetworkPolicy n'est pas appliquee : arret de cet essai et de tous
+        les suivants (fail closed), plutot qu'un agent au reseau ouvert."""
+        cls = type(self)
+        if cls._network_verified:
+            return
+        res = await self.exec(NETWORK_PROBE, cwd="/", timeout_sec=30)
+        out = (res.stdout or "").strip()
+        if out.startswith("FERME"):
+            cls._network_verified = True
+            self.logger.info(f"NetworkPolicy appliquee ({out})")
+            return
+        cls._network_broken = (f"NetworkPolicy non appliquee par le cluster : depuis le pod "
+                               f"{self._pod_name}, {out or (res.stderr or '').strip()[:200]}")
+        await self.stop(delete=True)
+        raise BenchNetworkNotEnforcedError(cls._network_broken)
+
+    async def _delete_network_policy(self) -> None:
+        if not self._has_network_policy:
+            return
+        await asyncio.to_thread(kubectl_delete, "networkpolicy", self._job_name,
+                                self._namespace)
+        self._has_network_policy = False
+
     async def stop(self, delete: bool):
         if not delete:
             return
         await self._record_container_death()
         await self._delete_job()
+        await self._delete_network_policy()
 
     async def _record_container_death(self) -> None:
         """Conteneur mort en cours d'essai (OOM : avec cgroup v2 Kubernetes tue tout le
