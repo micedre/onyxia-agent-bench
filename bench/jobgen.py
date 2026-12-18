@@ -16,10 +16,13 @@ ce qu'il ne faut pas oublier a la main :
   lancement (variable absente -> arret avant tout pod), ne les injecte que dans les exec de
   l'agent (jamais dans le verifier), n'enregistre que les gabarits dans config.json, et masque
   les valeurs dans les fichiers de chaque essai (`Trial._scrub_jobs_dir` : noms en KEY, TOKEN...) ;
-* hote de la passerelle du modele dans `agents[].extra_allowed_hosts` : les taches declarent
-  `[agent] network_mode = "allowlist"` sans hote, Harbor y ajoute celui-ci pour l'agent seul, et
-  le sandbox k8s n'ouvre au pod agent que le DNS et cet hote (cf. sandbox_k8s, NetworkPolicy).
-  Il doit donc etre connu des `bench job` : URL de base de l'agent dans l'environnement.
+* hote de la passerelle du modele dans `environment.extra_allowed_hosts` : les taches declarent
+  `[environment] network_mode = "allowlist"` sans hote et un `[verifier.environment]` sans
+  reseau (cf. authoring) ; Harbor ajoute cet hote a la politique du pod agent (pas a celle du
+  verifier), et le sandbox k8s n'ouvre a ce pod que le DNS et cet hote (NetworkPolicy). Le meme
+  hote dans `agents[].extra_allowed_hosts` : phase agent = base, comme l'exige un sandbox
+  statique, sans que Harbor cherche l'endpoint du modele (nos agents ne l'exposent pas). Il doit
+  etre connu des `bench job` : URL de base de l'agent dans l'environnement.
 
 Une tache qui impose son modele (`[metadata].model`, ex. t11 : modele vision) part dans un job a
 part, suffixe par ce modele (opencode seulement, comme avant).
@@ -155,7 +158,9 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
         env_kwargs = dict(sandbox_kwargs or {})
         if sandbox == "k8s":
             env_kwargs["campaign"] = name
-        environment: dict[str, Any] = {"import_path": SANDBOXES[sandbox], "kwargs": env_kwargs}
+        host = model_host(agent, effective, environ)
+        environment: dict[str, Any] = {"import_path": SANDBOXES[sandbox], "kwargs": env_kwargs,
+                                       "extra_allowed_hosts": [host]}
         if override_cpus is not None:
             environment["override_cpus"] = override_cpus
         if override_memory_mb is not None:
@@ -171,7 +176,7 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
             "environment": environment,
             "agents": [{"import_path": AGENT_CLASSES[agent], "model_name": effective,
                         "env": agent_env(agent_keys(agent, effective, environ)),
-                        "extra_allowed_hosts": [model_host(agent, effective, environ)],
+                        "extra_allowed_hosts": [host],
                         "kwargs": {"bench_config": c}} for c in configs],
             "datasets": [{"path": str(tasks_dir), "task_names": [t.id for t in group]}],
             "artifacts": JOB_ARTIFACTS,

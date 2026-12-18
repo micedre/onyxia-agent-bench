@@ -374,11 +374,10 @@ def test_dns_servers_reads_ipv4_nameservers(network):
     assert sk.dns_servers() == ["169.254.25.10"]
 
 
-def test_harbor_accepts_restricted_tasks_and_merges_the_phases(tmp_path, network):
-    """Sandbox statique : Harbor lui passe la base de la tache (`no-network`) et la phase agent
-    (`allowlist` + hote du job) ; il en garde la plus large. Le verifier reste sans reseau. Un
-    joker (non pris en charge) est refuse par Harbor, pas ignore."""
-    agent = _env(tmp_path, role="agent", network_policy=_policy("no-network"),
+def test_harbor_accepts_restricted_policies(tmp_path, network):
+    """Harbor passe a chaque pod sa politique (agent : liste blanche + hote du job ; verifier :
+    aucun reseau) et verifie que le sandbox sait l'appliquer : un joker est refuse, pas ignore."""
+    agent = _env(tmp_path, role="agent", network_policy=_policy("allowlist", [GATEWAY]),
                  phase_network_policies=[_policy("allowlist", [GATEWAY])])
     assert agent.network_policy == _policy("allowlist", [GATEWAY])
     verifier = _env(tmp_path, role="verifier", network_policy=_policy("no-network"),

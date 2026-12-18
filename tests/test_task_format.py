@@ -10,10 +10,10 @@ import tomllib
 from pathlib import Path
 
 import pytest
-from harbor.models.task.config import TaskConfig, VerifierEnvironmentMode
+from harbor.models.task.config import NetworkMode, TaskConfig, VerifierEnvironmentMode
 from harbor.models.task.task import Task
 
-from bench.authoring import new, sync, task_dirs
+from bench.authoring import VERIFIER_ENVIRONMENT, new, sync, task_dirs
 from bench.core.common import WORKDIR
 from bench.core.registry import discover_tasks, load_grade_fn
 from bench.sandbox_k8s import DEFAULT_POD_IMAGE
@@ -42,9 +42,14 @@ def _check_minimal_task(d: Path) -> None:
     # notation dans un pod a part, copie de [environment] (cf. test_harbor_contract)
     assert cfg.verifier.environment_mode == VerifierEnvironmentMode.SEPARATE
     assert cfg.verifier.timeout_sec == VERIFIER_TIMEOUT_S
+    # reseau (bench task sync) : pod agent en liste blanche (+ hote du modele, au niveau du job),
+    # verifier sans reseau dans une table a part SANS image (cf. test_harbor_contract) ; aucun
+    # changement de politique par phase (refuse par Harbor pour un sandbox statique)
+    assert cfg.environment.network_mode == NetworkMode.ALLOWLIST
+    assert raw["verifier"]["environment"] == VERIFIER_ENVIRONMENT
+    assert "network_mode" not in raw["agent"] and "network_mode" not in raw["verifier"]
     # pas de plomberie : artefacts au niveau du job (jobgen), roles d'apres la session
     assert "artifacts" not in raw and cfg.artifacts == []
-    assert "environment" not in raw["verifier"]
     assert "env" not in raw["environment"]
     meta = raw["metadata"]
     assert set(meta) <= METADATA_KEYS and meta["suite"] in SUITES
@@ -168,11 +173,14 @@ def test_sync_reports_then_fixes_drift(tasks_dir):
     test_sh = dest / "tests" / "test.sh"
     test_sh.write_text("#!/bin/sh\nexit 0\n")
     toml = dest / "task.toml"
-    toml.write_text(toml.read_text().replace(DEFAULT_POD_IMAGE, "example.org/autre:1"))
+    toml.write_text(toml.read_text().replace(DEFAULT_POD_IMAGE, "example.org/autre:1")
+                    .replace('network_mode = "allowlist"', 'network_mode = "public"')
+                    .split("\n# Pod verifier")[0])
     issues = sync(tasks_dir, check=True)
-    assert len(issues) == 2 and all(i.startswith("t99_exemple:") for i in issues)
+    assert len(issues) == 4 and all(i.startswith("t99_exemple:") for i in issues)
     assert "example.org/autre:1" in toml.read_text()                   # --check : rien touche
     sync(tasks_dir)
     assert sync(tasks_dir, check=True) == []
+    _check_minimal_task(dest)                     # lignes reseau remises a leur place
     assert test_sh.read_bytes() == (tasks_dir / "test.sh").read_bytes()
     assert os.access(test_sh, os.X_OK)

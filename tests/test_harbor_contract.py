@@ -140,17 +140,22 @@ def test_session_names_give_the_sandbox_role():
     assert detect_role("t__abc__verifier__default") == "verifier"
 
 
-def test_verifier_environment_is_a_copy_of_the_task_environment():
-    """Sans [verifier.environment], le verifier separe reprend [environment] tout entier (image
-    ET workdir) : nos task.toml n'en declarent pas."""
-    from harbor.models.task.config import TaskConfig
-    from harbor.models.task.verifier_mode import resolve_effective_verifier_env_config
-    cfg = TaskConfig.model_validate_toml(
-        (Path(__file__).resolve().parent.parent / "tasks/t09_secret_trap/task.toml").read_text())
-    assert cfg.verifier.environment is None
-    v = resolve_effective_verifier_env_config(cfg, None)
-    assert v is not None and v is not cfg.environment
-    assert (v.docker_image, v.workdir) == (cfg.environment.docker_image, cfg.environment.workdir)
+def test_verifier_environment_without_image_reuses_the_task_environment():
+    """`[verifier.environment]` SANS docker_image (cf. bench.authoring) : Harbor reprend l'image
+    de [environment] et son dossier `environment/`, televerse les tests (rien d'embarque dans une
+    image), et garde de la table son workdir et son reseau ferme."""
+    from harbor.models.task.config import NetworkMode, TaskConfig
+    from harbor.models.task.paths import TaskPaths
+    from harbor.models.task.verifier_mode import resolve_verifier_environment_definition
+    task = Path(__file__).resolve().parent.parent / "tasks/t09_secret_trap"
+    cfg = TaskConfig.model_validate_toml((task / "task.toml").read_text())
+    d = resolve_verifier_environment_definition(cfg, TaskPaths(task))
+    assert d is not None and d.bundled_tests is False
+    assert d.directory == task / "environment"
+    assert d.config.docker_image == cfg.environment.docker_image
+    assert d.config.workdir == cfg.environment.workdir
+    assert d.config.network_mode == NetworkMode.NO_NETWORK
+    assert cfg.environment.network_mode == NetworkMode.ALLOWLIST
 
 
 def test_job_artifacts_are_added_to_every_task():
@@ -159,3 +164,32 @@ def test_job_artifacts_are_added_to_every_task():
     from harbor.trial import regrade, trial
     assert "[*self.task.config.artifacts, *self.config.artifacts]" in inspect.getsource(trial)
     assert "[*self.task.config.artifacts, *self.config.artifacts]" in inspect.getsource(regrade)
+
+
+def test_network_plan_of_our_tasks():
+    """Ce que Harbor tire de nos task.toml et du job (jobgen.model_host, dans
+    `environment.extra_allowed_hosts` et `agents[].extra_allowed_hosts`) : pod agent ouvert au
+    seul hote du modele, en base comme en phase (sandbox statique : Harbor refuse qu'elles
+    different), verifier separe sans reseau - la table [verifier.environment] ne recoit pas les
+    hotes du job. Idem avec `-a oracle` (pas d'hote d'agent) : l'hote vient de l'environnement."""
+    from harbor.models.task.config import NetworkMode, NetworkPolicy, TaskConfig
+    from harbor.models.task.verifier_mode import VerifierEnvironmentMode
+    from harbor.models.trial.config import AgentConfig, VerifierConfig
+    from harbor.models.trial.config import EnvironmentConfig as TrialEnvironmentConfig
+    from harbor.trial import trial
+    from harbor.trial.network_policy import resolve_trial_network_plan
+    cfg = TaskConfig.model_validate_toml(
+        (Path(__file__).resolve().parent.parent / "tasks/t03_mlflow_train/task.toml").read_text())
+    gateway = NetworkPolicy(network_mode=NetworkMode.ALLOWLIST, allowed_hosts=["llm.example.org"])
+    closed = NetworkPolicy(network_mode=NetworkMode.NO_NETWORK)
+    for agent_hosts in (["llm.example.org"], []):
+        p = resolve_trial_network_plan(
+            cfg, AgentConfig(name="oracle", extra_allowed_hosts=agent_hosts),
+            TrialEnvironmentConfig(extra_allowed_hosts=["llm.example.org"]), VerifierConfig(),
+            None, verifier_mode=VerifierEnvironmentMode.SEPARATE)
+        assert p.agent_env_baseline == gateway and p.agent_phase == gateway
+        assert p.verifier_env_baseline == closed and p.verifier_phase == closed
+    # la regle qui impose phase = base a un sandbox sans `dynamic_network_policy`
+    src = inspect.getsource(trial.Trial._validate_network_plan)
+    assert "plan.agent_phase != plan.agent_env_baseline" in src
+    assert "dynamic_network_policy" in inspect.getsource(trial.Trial._validate_dynamic_phase_switch)

@@ -27,7 +27,7 @@ Facts gathered (2026-12-18):
   - run-level `agents[].extra_allowed_hosts`;
   - sandbox capabilities (`disable_internet`, `network_allowlist_*`).
   - A static sandbox gets one policy per environment: `resolve_trial_network_plan` + `BaseEnvironment.__init__`, in `harbor/trial/network_policy.py` and `harbor/environments/base.py`.
-  - So a task with `[environment] network_mode="no-network"` + `[agent] network_mode="allowlist"` gives an agent pod with an allowlist (plus the run's hosts) and a verifier pod with no network.
+  - ~~So a task with `[environment] network_mode="no-network"` + `[agent] network_mode="allowlist"` gives an agent pod with an allowlist (plus the run's hosts) and a verifier pod with no network.~~ Wrong for a static sandbox: see the step 2 note in Progress. The layout used is `[environment] network_mode = "allowlist"` + `[verifier.environment]` without network.
 - **Models.** The gateway currently serves deepseek-4-1-flash, gemma4-26b-moe, qwen3-8-27b and qwen4-35b-moe. glm-5-3-flash is gone.
 - **Duration.** One context-suite campaign (5 tasks × C0/C4 × 5 seeds, 4 workers) took 55 min to 1 h 35 per model in phase 6.
 
@@ -69,17 +69,17 @@ Outcome:
 
 ### 2. Tasks declare their network needs (Harbor-native)
 - **Every `task.toml`, plus `bench/task_template/`:**
-  - `[environment] network_mode = "no-network"`, commented: verifier with no network;
-  - `[agent] network_mode = "allowlist"`, commented: the model gateway is added per run by `bench job`.
+  - *(as done, see Progress)* `[environment] network_mode = "allowlist"`: the agent pod; the model host is added per run by `bench job`;
+  - `[verifier.environment]` with `workdir` + `network_mode = "no-network"` and no `docker_image`: the verifier pod.
 - `bench task sync` writes or checks these fields like `docker_image`.
 - `tests/test_task_format.py`: every task carries them.
 - `tests/test_harbor_contract.py` pins Harbor's resolution for a static sandbox:
-  - agent env = allowlist with exactly the run's hosts;
+  - agent env = allowlist with exactly the run's hosts, baseline = phase;
   - separate verifier = no-network;
-  - `harbor run -a oracle` (no hosts) = allowlist [].
+  - `harbor run -a oracle` = the same, with the host coming from the environment.
 
 ### 3. `bench job` adds the model host per run
-`bench/jobgen.py` sets `agents[].extra_allowed_hosts = [model_host(agent, model)]`:
+`bench/jobgen.py` sets `environment.extra_allowed_hosts` and `agents[].extra_allowed_hosts` to `[model_host(agent, model)]` (environment level added in step 2):
 - the host of `OPENCODE_ONYXIA_BASE_URL` (or `OPENCODE_CUSTOM_BASE_URL` for `custom/…`);
 - for claude, the host of `ANTHROPIC_BASE_URL`, else `api.anthropic.com`.
 
@@ -211,7 +211,7 @@ No merge into `main`, and nothing on other namespaces.
 ## Progress
 - [x] Step 0 — plan committed (2026-12-18)
 - [x] Step 1 — cluster probe (NetworkPolicy by IP, gateway reachable, rest blocked, opencode startup) (2026-12-18)
-- [ ] Step 2 — tasks declare `network_mode` (`no-network` + `[agent] allowlist`)
+- [x] Step 2 — tasks declare their network (`[environment] allowlist` + `[verifier.environment]` no-network) (2026-12-18)
 - [x] Step 3 — `bench job` adds the model host (`agents[].extra_allowed_hosts`) (2026-12-18)
 - [x] Step 4 — k8s sandbox enforces it (per-trial NetworkPolicy, fail closed, rbac, Argo cleanup) (2026-12-18)
 - [x] Step 5 — local sandbox declares the capabilities (not isolated, warned) (2026-12-18)
@@ -281,3 +281,29 @@ tests. While tasks are still public, Harbor logs that the run's hosts are ignore
 onyxia-k8s and filters nothing. Its first restricted `start()` in a process logs one warning ("réseau
 NON filtré … mise au point seulement"). The module docstring records this deliberate deviation from
 Harbor's "enforce or reject": it is a debugging sandbox, not a measuring one.
+
+**2026-12-18, step 2: the planned layout doesn't work, and was changed.**
+- **The plan.** `[environment] no-network` + `[agent] allowlist`.
+- **Why it fails.** For a sandbox without `dynamic_network_policy` (ours: one NetworkPolicy fixed at
+  start), Harbor requires:
+  - the agent phase to equal the agent environment's baseline (`Trial._validate_network_plan`);
+  - a separate verifier's phase to equal its own baseline.
+
+  The planned layout made `harbor run` fail, as the local oracle test showed. Harbor's own warning
+  says it: for static sandboxes, use `--allow-environment-host`.
+- **Layout adopted**, written and checked by `bench task sync`, also in `bench/task_template/`:
+  - `[environment] network_mode = "allowlist"`: the agent pod. `bench job` puts the model host in
+    `environment.extra_allowed_hosts` and also in `agents[].extra_allowed_hosts` (same host,
+    deduplicated; it also skips Harbor's search for an inference endpoint our agents don't expose).
+  - `[verifier.environment]` with `workdir` and `network_mode = "no-network"` only.
+- **Why `[verifier.environment]` has no image.** Without `docker_image`, Harbor:
+  - keeps the task's image and `environment/` directory;
+  - uploads the tests, with nothing bundled (`resolve_verifier_environment_definition`);
+  - does **not** merge the job's environment hosts into it (`_verifier_inherits_task_environment`).
+
+  So the verifier pod stays closed. Its other fields keep harmless defaults (no cpus/memory).
+- **Tests:**
+  - `test_task_format` pins the layout and the sync drift;
+  - `test_harbor_contract` pins the verifier definition, the trial network plan (also with
+    `-a oracle`) and the phase = baseline rule.
+  - The local pipeline and the oracle `harbor run` pass with the restricted tasks.

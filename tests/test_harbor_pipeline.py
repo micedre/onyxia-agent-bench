@@ -107,8 +107,11 @@ def test_job_config_is_complete():
         assert a["env"] == {"OPENCODE_ONYXIA_BASE_URL": "${OPENCODE_ONYXIA_BASE_URL}",
                             "OPENCODE_ONYXIA_API_KEY": "${OPENCODE_ONYXIA_API_KEY}"}
     assert "secret_keys" not in main["environment"]["kwargs"]
-    # seule sortie reseau de l'agent (avec le DNS) : l'hote de son modele, lu dans son URL
+    # seule sortie reseau du pod agent (avec le DNS) : l'hote de son modele, lu dans son URL ;
+    # au niveau de l'environnement (base du pod agent, jamais du verifier) et de l'agent (phase
+    # = base : sandbox statique)
     for job in jobs:
+        assert job["environment"]["extra_allowed_hosts"] == ["llm.example.org"]
         assert all(a["extra_allowed_hosts"] == ["llm.example.org"] for a in job["agents"])
     # artefacts au niveau du job (aucune tache n'en declare) : workspace avec son historique git
     # (les graders le lisent), sans ce qui est reconstructible, et sortie brute de l'agent

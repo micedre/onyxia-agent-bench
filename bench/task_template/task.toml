@@ -20,7 +20,15 @@ timeout_sec = 900.0
 [environment]
 docker_image = "${image}"
 workdir = "/tmp/bench-cell"
+# Pod agent : DNS et hote du modele (ajoute par `bench job`), rien d'autre.
+network_mode = "allowlist"
 
 [verifier]
 timeout_sec = 900.0
 environment_mode = "separate"
+
+# Pod verifier, sans reseau. Pas de docker_image : Harbor reprend l'image et les fichiers de
+# [environment], mais pas les hotes ouverts par le job (extra_allowed_hosts).
+[verifier.environment]
+workdir = "/tmp/bench-cell"
+network_mode = "no-network"
