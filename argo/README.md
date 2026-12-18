@@ -19,10 +19,12 @@ modèle, suite ou tâches, configs, seeds, workers). Le pod orchestrateur :
 
 1. installe le banc (`uv sync --frozen`, `harbor==0.28.0` épinglé) depuis `repo_url`/`repo_ref`
    (le dépôt doit contenir la branche demandée : la pousser avant de lancer) ;
-2. vérifie l'agent et le modèle (`bench preflight`), puis génère la config du job
-   (`bench job` → `/work/job-configs/<campagne>.yaml`, plus un job par modèle imposé, ex. t11) ;
-3. lance `harbor run` avec le plugin du banc : coupe-circuit après
-   `max_consecutive_failures` essais perdus sans un token (raison dans `bench-breaker.json`) ;
+2. génère la config du job (`bench job` → `/work/job-configs/<campagne>.yaml`, plus un job par
+   modèle imposé, ex. t11) ;
+3. lance `harbor run` avec le plugin du banc. Avant le premier essai, `harbor run` vérifie l'agent
+   et le modèle (pré-contrôle de `bench.agents`, un appel par modèle) : en cas de refus, aucun essai,
+   et le message devient la sortie `result`. Puis coupe-circuit après `max_consecutive_failures`
+   essais perdus sans un token (raison dans `bench-breaker.json`) ;
 4. ingère chaque job (`bench ingest --mlflow`) : `summary.json` et `report.md` au format
    habituel (`bench compare` les lit), un run parent et un run enfant par essai dans MLflow,
    et l'archive du dossier du job (le pod est éphémère).
@@ -179,9 +181,10 @@ d'Argo) se change dans `rbac.yaml`, `benchmark-workflowtemplate.yaml` et `benchm
   (ou la raison d'un arrêt précoce).
 - Le workflow **échoue** si aucune cellule valide n'a tourné (modèle injoignable, pods jamais prêts…) :
   le harnais lui-même sort en 0 dans ce cas.
-- **Modèle ou clé refusés** : avant la moindre cellule, `bench run` fait un appel minuscule avec l'agent et le
-  modèle choisis (pré-contrôle) ; en cas d'échec le workflow s'arrête en quelques secondes et le paramètre de
-  sortie `result` contient le message de l'agent (`[preflight] ECHEC : … Failed to authenticate …`). Si un
+- **Modèle ou clé refusés** : avant le premier essai, `harbor run` fait un appel minuscule avec l'agent et le
+  modèle choisis (pré-contrôle de `bench.agents`) ; en cas d'échec le workflow s'arrête en quelques secondes
+  et le paramètre de sortie `result` contient le message de l'agent
+  (`echec : pre-controle bench-claude refuse … Failed to authenticate …`). Si un
   jeton expire ou qu'un quota est atteint en cours de run, le **disjoncteur** arrête le run après 10 cellules
   perdues d'affilée sans token (`--max-consecutive-failures`), le rapport s'ouvre sur « RUN INTERROMPU » et le
   workflow échoue avec la raison dans `result`. Les messages de l'agent sont aussi dans le rapport

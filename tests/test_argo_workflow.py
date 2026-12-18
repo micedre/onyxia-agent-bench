@@ -193,3 +193,32 @@ def test_trial_resources_reach_bench_job(run_script, cpus, memory_mb, expected):
     (job,) = [line for line in trace.splitlines() if " -m bench job " in line]
     assert "--mem-request 2Gi --cpu-request 500m" in job
     assert all(e in job for e in expected) and (expected or "--override" not in job)
+
+
+REFUSING_UV = """#!/bin/bash
+echo "--- uv $*" >> "$TRACE"
+args=" $* "
+if [[ "$args" == *" -m bench job "* ]]; then
+  out=$(sed -E 's/.* --out ([^ ]+).*/\\1/' <<< "$args"); mkdir -p "$out"; : > "$out/campagne.yaml"
+elif [[ "$args" == *" harbor run "* ]]; then
+  echo "pre-controle bench-opencode refuse (modele \\`onyxia/x\\`), aucun essai lance : HTTP 401 : cle refusee"
+  exit 1
+elif [[ "$args" == " run --frozen python - "* ]]; then     # bilan : le vrai script Python
+  shift 3; exec python3 "$@"
+fi
+exit 0
+"""
+
+
+def test_refused_preflight_becomes_the_result(run_script):
+    """`harbor run` verifie l'agent et le modele avant tout essai (bench.agents) : son refus
+    arrete la campagne, et son message devient la sortie `result` du workflow."""
+    _, trace, tmp = run_script(MLFLOW="false")             # cree bin/ et le script
+    uv = tmp / "bin" / "uv"
+    uv.write_text(REFUSING_UV)
+    (tmp / "trace").unlink()
+    r, trace, tmp = run_script(MLFLOW="false")
+    assert r.returncode == 1, r.stderr
+    assert " harbor run " in trace and " -m bench ingest " not in trace
+    result = (tmp / "result").read_text()
+    assert result.startswith("echec : pre-controle bench-opencode refuse") and "cle refusee" in result

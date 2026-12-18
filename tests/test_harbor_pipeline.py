@@ -16,6 +16,9 @@ from bench.core.registry import discover_tasks
 from bench.jobgen import agent_env, agent_keys, build_jobs, command, select_tasks
 from bench.plugins import BREAKER_FILE
 
+sys.path.insert(0, str(Path(__file__).parent))
+from fake_llm import FakeLLM
+
 REPO = Path(__file__).resolve().parent.parent
 GRADED = REPO / "tests" / "resources" / "harbor_graded"
 SAMPLE = REPO / "tests" / "resources" / "opencode_run_sample.ndjson"
@@ -37,15 +40,19 @@ esac
 
 @pytest.fixture
 def fake_env(tmp_path):
+    """Faux opencode (ne parle a aucun modele) et faux modele, pour le seul pre-controle de
+    `harbor run` (GET /models)."""
     bin_dir = tmp_path / "fakebin"
     bin_dir.mkdir()
     (bin_dir / "opencode").write_text(FAKE)
     (bin_dir / "opencode").chmod(0o755)
     (bin_dir / "sample.ndjson").write_text(SAMPLE.read_text())
+    gateway = FakeLLM().start()
     env = {**os.environ, "HARBOR_TELEMETRY": "off",
            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-           "OPENCODE_ONYXIA_BASE_URL": "http://127.0.0.1:9/v1", "OPENCODE_ONYXIA_API_KEY": KEY}
-    return bin_dir, env
+           "OPENCODE_ONYXIA_BASE_URL": gateway.base_url, "OPENCODE_ONYXIA_API_KEY": KEY}
+    yield bin_dir, env
+    gateway.stop()
 
 
 def _run_job(tmp_path, env, *, seeds: int, extra: list[str] = ()) -> tuple[Path, Path]:

@@ -623,11 +623,11 @@ quelques secondes**, statut `error`. Cinquante cellules identiques d'affilee, sa
 cause, sont arrivees dans un run reel (`--model opus-5.5` : l'identifiant Claude est
 `claude-opus-5-5`, ou un alias `opus`/`sonnet`/`haiku`).
 
-- **Pre-controle** (avant le run, sans creer d'objet k8s) : un appel minuscule avec l'agent et le modele
-  choisis, qui affiche le message de l'agent tel quel. `claude` : un `claude -p` avec les memes options
-  qu'une cellule ; `opencode` : `GET <endpoint>/models` (cle acceptee, modele present). Actif par defaut
-  pour `bench run` (pas avec `--dry-run`) ; `--no-preflight` pour le passer ; ou a part :
-  `python -m bench preflight --agent claude --model claude-opus-5-5`. Si le binaire `claude` est absent de la
+- **Pre-controle** (dans `harbor run` et `harbor job resume`, avant le premier essai) : un appel minuscule
+  avec l'agent et le modele choisis, qui affiche le message de l'agent tel quel. `claude` : un `claude -p`
+  avec les memes options qu'un essai ; `opencode` : `GET <endpoint>/models` (cle acceptee, modele present
+  et declare dans `configs/c0_bare/opencode.json`). Un appel par modele, quel que soit le nombre de
+  barreaux ; `harbor run --skip-credential-checks` pour le passer. Si le binaire `claude` est absent de la
   machine, il est ignore avec un avertissement.
 - **Message de l'agent** dans le rapport, la ligne de chaque cellule perdue, MLflow : `agent_message`, et une
   section « Messages d'erreur les plus frequents ».

@@ -4,11 +4,12 @@
 #   kubectl apply -f argo/harbor-workflowtemplate.yaml
 #   argo submit --from workflowtemplate/onyxia-agent-bench-harbor -p agent=claude -p model=claude-opus-5-5
 #
-# Le pod orchestrateur installe le banc (uv sync : harbor==0.28.0 epingle), verifie l'agent et le
-# modele (bench preflight), genere la config du job (bench job), lance `harbor run` avec le plugin
-# du banc (coupe-circuit), puis ingere le job (bench ingest --mlflow : rapport, runs enfants,
-# archive du job - ce pod est ephemere). Chaque essai = un pod agent puis un pod verifier, crees
-# par le sandbox onyxia-k8s ; ni l'un ni l'autre n'a de Secret.
+# Le pod orchestrateur installe le banc (uv sync : harbor==0.28.0 epingle), genere la config du job
+# (bench job), lance `harbor run` avec le plugin du banc (coupe-circuit) - qui verifie d'abord
+# l'agent et le modele (pre-controle de bench.agents, aucun essai s'il echoue) -, puis ingere le
+# job (bench ingest --mlflow : rapport, runs enfants, archive du job - ce pod est ephemere).
+# Chaque essai = un pod agent puis un pod verifier, crees par le sandbox onyxia-k8s ; ni l'un ni
+# l'autre n'a de Secret.
 #
 # Les parametres arrivent au script par l'environnement (jamais interpoles dans le shell), et le
 # Secret du namespace (`secret_name`, cf. argo/README.md) n'est lu que par CE pod. Les seules cles
@@ -209,12 +210,7 @@ spec:
           PY
           fi
 
-          # ---------------------------------------------------------------- 4. agent et modele
-          pre=(preflight --agent "$AGENT")
-          if [ -n "$MODEL" ]; then pre+=(--model "$MODEL"); fi
-          bench "${pre[@]}" || die "pre-controle de l'agent refuse (modele ? cle ?) : rien n'a ete lance"
-
-          # ---------------------------------------------------------------- 5. job(s) Harbor
+          # ---------------------------------------------------------------- 4. job(s) Harbor
           args=(job --agent "$AGENT" --suite "$SUITE" --configs "$CONFIGS" --seeds "$SEEDS"
                 --workers "$WORKERS" --name "$RUN_NAME" --namespace "$NAMESPACE"
                 --mem-request "$TRIAL_MEM_REQUEST" --cpu-request "$TRIAL_CPU_REQUEST"
@@ -228,6 +224,7 @@ spec:
 
           rc=0
           summaries=()
+          refused=()
           for cfg in /work/job-configs/*.yaml; do
             job=$(basename "$cfg" .yaml)
             echo "================ job $job"
@@ -240,6 +237,9 @@ spec:
               echo "COUPE-CIRCUIT :"; cat "/work/jobs/$job/bench-breaker.json"; rc=1
             elif [ "$run_rc" -ne 0 ]; then
               echo "harbor run a echoue (code $run_rc)"; rc=1
+              # pre-controle de l'agent refuse (modele ? cle ?) : son message devient le resultat
+              msg=$(grep -m1 -o "pre-controle .* refuse .*" "/work/$job.log" || true)
+              if [ -n "$msg" ]; then refused+=("$msg"); fi
             fi
             if [ -d "/work/jobs/$job" ]; then
               ing=(ingest "/work/jobs/$job" --out "/work/runs/$job" --experiment "$EXPERIMENT")
@@ -249,11 +249,14 @@ spec:
             fi
           done
 
-          # ---------------------------------------------------------------- 6. bilan
+          # ---------------------------------------------------------------- 5. bilan
+          REFUSED=$(printf '%s\n' "${refused[@]}")
+          export REFUSED
           for s in "${summaries[@]}"; do echo; echo "================ $s"; cat "$(dirname "$s")/report.md" || true; done
           uv run --frozen python - "${summaries[@]}" <<'PY' || rc=1
           import json, os, sys
-          parts, ok = [], True
+          parts = [f"echec : {m}" for m in os.environ["REFUSED"].splitlines() if m.strip()]
+          ok = not parts
           for path in sys.argv[1:]:
               s = json.load(open(path))
               d = s.get("delta_combined_paired")

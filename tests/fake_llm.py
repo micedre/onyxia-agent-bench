@@ -10,6 +10,9 @@ de requete est conserve (`requests`) pour verifier ce que l'agent a envoye (prom
 Scenarios d'echec : `status=401` (cle refusee), `status=404` (modele inconnu), avec le message
 d'erreur `error_message`.
 
+`GET /models` liste `models` : le pre-controle de `harbor run` (bench.agents.check_opencode) y
+cherche le modele de l'essai.
+
 Reponses lentes (`pace`, API OpenAI en streaming seulement) : la premiere requete outillee dure
 `pace_seconds`, pour mesurer la memoire d'un agent pendant qu'il attend le modele (phase 6 :
 opencode grossit pendant les longues etapes du modele). Scenarios (`PACES`) :
@@ -64,6 +67,7 @@ class FakeLLM:
     # = {"tools": (noms acceptes, par ordre de preference), "args": {...}}. Une cle d'argument
     # "a|b" prend le nom que declare le schema de l'outil (opencode 1.x `filePath`, 2.x `path`).
     steps: list[dict] | None = None
+    models: tuple[str, ...] = ("qwen4-35b-moe",)
     stream_log: list[dict] = field(default_factory=list)
     _server: http.server.ThreadingHTTPServer | None = None
 
@@ -176,7 +180,8 @@ class FakeLLM:
                     self.wfile.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
 
             def do_GET(self):
-                self._json(200, {"object": "list", "data": []})
+                self._json(200, {"object": "list",
+                                 "data": [{"id": m, "object": "model"} for m in fake.models]})
 
             def _json(self, status: int, obj: dict):
                 raw = json.dumps(obj).encode()

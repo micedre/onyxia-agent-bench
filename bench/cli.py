@@ -5,7 +5,6 @@
     HARBOR_TELEMETRY=off harbor run -c job-configs/<job>.yaml --plugin bench   # cf. bench job
     bench ingest jobs/<job>                       # job Harbor -> runs/<job>/{summary.json,report.md}
     bench compare runs/a runs/b                   # runs (agent x modele) cote a cote
-    bench preflight --agent claude --model claude-opus-5-5
     bench task new t29_ma_tache --suite candidate # squelette de tache (bench/task_template/)
     bench task sync [--check]                     # test.sh et image communs a toutes les taches
 
@@ -131,39 +130,6 @@ def cmd_compare(args) -> None:
         print(md)
 
 
-def _apply_custom_endpoint(args) -> str | None:
-    """`--base-url URL` : endpoint OpenAI-compatible ad hoc, sans declaration prealable. Exporte
-    OPENCODE_CUSTOM_BASE_URL / _API_KEY (la cle est lue dans la variable nommee par
-    --api-key-env) et renvoie le modele normalise en `custom/<id>` (None si pas de --base-url)."""
-    if not getattr(args, "base_url", None):
-        if (args.model or "").startswith("custom/"):
-            raise SystemExit("un modele custom/* exige --base-url")
-        return None
-    if args.agent != "opencode":
-        raise SystemExit("--base-url ne s'applique qu'a --agent opencode")
-    if not args.model:
-        raise SystemExit("--model est requis avec --base-url (nom du modele sur cet endpoint)")
-    key = os.environ.get(args.api_key_env)
-    if not key:
-        raise SystemExit(f"cle absente : la variable {args.api_key_env} n'est pas definie "
-                         "(--api-key-env pour en nommer une autre)")
-    os.environ["OPENCODE_CUSTOM_BASE_URL"] = args.base_url
-    os.environ["OPENCODE_CUSTOM_API_KEY"] = key
-    return args.model if args.model.startswith("custom/") else f"custom/{args.model}"
-
-
-def cmd_preflight(args) -> None:
-    from bench.preflight import run_preflight
-    model = (_apply_custom_endpoint(args) or args.model
-             or ("onyxia/qwen4-35b-moe" if args.agent == "opencode" else None))
-    if not model:
-        raise SystemExit("--model est requis avec --agent claude (ex. claude-opus-5-5)")
-    res = run_preflight(args.agent, model)
-    print(f"[preflight] {'OK' if res.ok else 'ECHEC'}{' (ignore)' if res.skipped else ''} : "
-          f"{res.message}")
-    raise SystemExit(0 if res.ok else 1)
-
-
 def cmd_task_new(args) -> None:
     from bench.authoring import new
     try:
@@ -240,17 +206,6 @@ def build_parser() -> argparse.ArgumentParser:
     pc.add_argument("--high", default="C4", help="config haute (defaut C4, config complete)")
     pc.add_argument("--out", default=None, help="fichier Markdown de sortie (defaut : stdout)")
     pc.set_defaults(func=cmd_compare)
-
-    pp = sub.add_parser("preflight", help="verifier qu'un agent repond avec ce modele et ces "
-                                          "identifiants, sans lancer de run")
-    pp.add_argument("--agent", choices=["opencode", "claude"], default="opencode")
-    pp.add_argument("--model", default=None)
-    pp.add_argument("--base-url", default=None,
-                    help="endpoint OpenAI-compatible ad hoc (ex. https://host/v1) : --model donne "
-                         "alors le nom du modele sur cet endpoint")
-    pp.add_argument("--api-key-env", default="OPENCODE_ONYXIA_API_KEY",
-                    help="variable contenant la cle de l'endpoint --base-url")
-    pp.set_defaults(func=cmd_preflight)
 
     pt = sub.add_parser("task", help="ecrire les taches : squelette, parties communes")
     tsub = pt.add_subparsers(dest="task_cmd", required=True)

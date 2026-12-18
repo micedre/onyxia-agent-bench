@@ -20,6 +20,14 @@ remplacent :
 * la classification des fins de run, calee sur les statuts de l'ancien harnais (cell_status,
   tag legacy-harness-v0), voir `failure_for()` et `BENCH_ERROR_POLICY`.
 
+Pre-controle : `check_model_credentials`, que `harbor run` (et `harbor job resume`) appelle pour
+chaque barreau AVANT le premier essai. Un identifiant de modele faux (`opus-5.5`) ou une cle
+refusee donnent sinon des essais a un tour et zero token, sur toute la matrice. Un appel par
+(agent, modele) : opencode, GET `/models` de la passerelle et modele declare dans
+configs/c0_bare/opencode.json ; Claude, un `claude -p` minimal avec les options d'un essai, son
+message affiche tel quel. Echec = `ValueError`, que Harbor affiche avant de sortir (code 1).
+`harbor run --skip-credential-checks` s'en passe.
+
 Les cles arrivent par `agents[].env` du job (gabarits `${NOM}`, bench/jobgen.py) : Harbor les
 resout sur l'hote et les ajoute a l'env des seuls exec de l'agent. `MODEL_CONNECTION = None` :
 Harbor les transmet telles quelles, sans resoudre de connexion modele ; le routage est celui de
@@ -33,9 +41,18 @@ ecrite dans le pod reste collectee (statut `timeout`, note et valide comme avant
 from __future__ import annotations
 
 import json
+import os
+import re
 import shlex
+import shutil
+import subprocess
+import sys
 import tempfile
 import time
+import urllib.error
+import urllib.request
+from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -145,6 +162,183 @@ def failure_for(rc: int, t: Transcript, cause: Exception | None = None) -> Excep
 
 
 # ---------------------------------------------------------------------------------------------
+# Pre-controle (check_model_credentials) : un appel minuscule, avant le premier essai.
+@dataclass
+class ModelCheck:
+    ok: bool
+    message: str
+    skipped: bool = False     # non verifiable ici (binaire absent, passerelle sans /models)
+
+
+_MSG_MAX = 400
+# Alias de modele de Claude Code, et identifiants complets (claude-opus-5-5, claude-haiku-4-5-2025...).
+_CLAUDE_MODEL_RE = re.compile(r"^(claude-[A-Za-z0-9._-]+|opus|sonnet|haiku|fable)(\[1m\])?$")
+_CHECKED: set[tuple[str, str]] = set()      # (agent, modele) deja verifies dans ce processus
+
+
+def _one_line(text: str, limit: int = _MSG_MAX) -> str:
+    return " ".join((text or "").split())[:limit]
+
+
+def agent_mismatch(agent: str, model: str) -> str:
+    """Modele Claude lance avec opencode (ou `provider/model` avec claude) : l'erreur la plus facile
+    a faire (`agent` vaut `opencode` par defaut) et la plus opaque (OpenCode ne connait pas `opus` :
+    zero tour). Vide si rien d'anormal."""
+    if agent == "opencode" and _CLAUDE_MODEL_RE.match(model or "") and "/" not in model:
+        return (f"`{model}` est un modele Claude, or l'agent est `opencode` (le defaut) : "
+                "lancer avec --agent claude (parametre `agent=claude` dans le workflow Argo).")
+    if agent == "claude" and "/" in (model or ""):
+        return (f"`{model}` a la forme `provider/model` d'un modele OpenCode, or l'agent est "
+                "`claude` : lancer avec --agent opencode, ou un identifiant Claude "
+                "(claude-opus-5-5).")
+    return ""
+
+
+def claude_model_hint(model: str) -> str:
+    """Indice quand l'identifiant ne ressemble pas a un identifiant Claude (jamais bloquant seul :
+    c'est l'appel reel qui fait foi)."""
+    if _CLAUDE_MODEL_RE.match(model or ""):
+        return ""
+    return (f" -> `{model}` ne ressemble pas a un identifiant de modele Claude : ils ont la forme "
+            "`claude-opus-5-5` (ou un alias : opus, sonnet, haiku).")
+
+
+def claude_argv(prompt: str, model: str) -> list[str]:
+    """Commande d'un essai Claude, reprise par le pre-controle. --setting-sources user : seul le
+    settings.json du barreau (dans CLAUDE_CONFIG_DIR) s'applique ; --strict-mcp-config : aucun
+    serveur MCP herite."""
+    return ["claude", "-p", prompt, "--output-format", "stream-json", "--verbose",
+            "--model", model, "--setting-sources", "user", "--strict-mcp-config",
+            "--no-session-persistence"]
+
+
+def _result_event(stdout: str) -> dict | None:
+    """Dernier evenement `result` du flux stream-json de `claude -p`."""
+    found = None
+    for line in (stdout or "").splitlines():
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "result":
+            found = obj
+    return found
+
+
+def _claude_env(env: Mapping[str, str], config_dir: str, workspace: str) -> dict[str, str]:
+    """Env du `claude -p` : sans le contexte d'une session Claude Code parente (mais avec le jeton
+    OAuth), CLAUDE_CONFIG_DIR isole (sans les skills/CLAUDE.md de ~/.claude)."""
+    out = {k: v for k, v in env.items()
+           if not ((k.startswith("CLAUDE_CODE_") and k != "CLAUDE_CODE_OAUTH_TOKEN")
+                   or k in ("CLAUDECODE", "CLAUDE_PID"))}
+    out.update(PWD=workspace, CLAUDE_CONFIG_DIR=config_dir)
+    return out
+
+
+def check_claude(model: str, env: Mapping[str, str], *, binary: str | None = None,
+                 timeout: int = 120) -> ModelCheck:
+    """Un `claude -p` minimal avec les options d'un essai, dans une config et un dossier vides.
+    Sans ANTHROPIC_API_KEY ni CLAUDE_CODE_OAUTH_TOKEN, les identifiants OAuth de ~/.claude."""
+    binary = binary or shutil.which(
+        "claude", path=f"{Path.home() / '.local' / 'bin'}{os.pathsep}{env.get('PATH', '')}")
+    if binary is None or shutil.which(binary) is None:
+        return ModelCheck(True, "`claude` absent de cette machine : pre-controle ignore "
+                          "(les essais s'executent ailleurs)", skipped=True)
+    with tempfile.TemporaryDirectory(prefix="bench-claude-") as cfg_dir, \
+            tempfile.TemporaryDirectory(prefix="bench-preflight-") as work:
+        if not (env.get("ANTHROPIC_API_KEY") or env.get("CLAUDE_CODE_OAUTH_TOKEN")):
+            cred = Path.home() / ".claude" / ".credentials.json"
+            if cred.is_file():
+                shutil.copy2(cred, Path(cfg_dir) / ".credentials.json")
+        argv = [binary, *claude_argv("Reponds uniquement par le mot OK.", model)[1:]]
+        try:
+            r = subprocess.run(argv, cwd=work, env=_claude_env(env, cfg_dir, work),
+                               capture_output=True, text=True, timeout=timeout,
+                               stdin=subprocess.DEVNULL, check=False)
+        except subprocess.TimeoutExpired:
+            return ModelCheck(False, f"`claude` n'a pas repondu en {timeout} s (reseau ? "
+                              "api.anthropic.com joignable ?)")
+    res = _result_event(r.stdout)
+    if res is not None and not res.get("is_error") and r.returncode == 0:
+        return ModelCheck(True, f"claude OK avec le modele `{model}`")
+    if res is not None:
+        text = _one_line(str(res.get("result") or ""))
+    else:
+        text = _one_line(r.stderr) or f"aucune reponse (code de sortie {r.returncode})"
+    return ModelCheck(False, f"claude refuse la requete (modele `{model}`) : {text}"
+                      + claude_model_hint(model))
+
+
+def _model_ids(payload) -> list[str]:
+    items = payload.get("data") if isinstance(payload, dict) else payload
+    ids = []
+    for it in items or []:
+        if isinstance(it, dict) and it.get("id"):
+            ids.append(str(it["id"]))
+        elif isinstance(it, str):
+            ids.append(it)
+    return ids
+
+
+def undeclared_in_bench(model_id: str, configs_dir: Path = CONFIGS_DIR) -> str:
+    """Message si le modele, servi par la passerelle, manque a `provider.onyxia.models` de
+    configs/c0_bare/opencode.json : OpenCode le refuse alors (exit 1, zero token) alors que
+    `/models` le liste. Vide si le modele est declare ou si la config n'est pas lisible."""
+    try:
+        cfg = json.loads((configs_dir / "c0_bare" / "opencode.json").read_text(encoding="utf-8"))
+        declared = cfg["provider"]["onyxia"]["models"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+    if model_id in declared:
+        return ""
+    return (f"modele `{model_id}` servi par la passerelle mais non declare dans "
+            f"`provider.onyxia.models` de configs/c0_bare/opencode.json "
+            f"(declares : {', '.join(sorted(declared))}) : OpenCode le refuserait "
+            "(exit 1, zero token).")
+
+
+def check_opencode(model: str, env: Mapping[str, str], *, configs_dir: Path = CONFIGS_DIR,
+                   timeout: int = 20) -> ModelCheck:
+    """GET {base}/models (API OpenAI-compatible) : la passerelle repond-elle, la cle est-elle
+    acceptee, le modele existe-t-il ? Fournisseurs `onyxia` et `custom` seulement."""
+    provider, _, model_id = model.partition("/")
+    if not model_id:
+        return ModelCheck(False, f"modele `{model}` : forme attendue `provider/model` "
+                          "(ex. onyxia/qwen3-8-27b)")
+    if provider not in ("onyxia", "custom"):
+        return ModelCheck(True, f"fournisseur `{provider}` : pre-controle ignore", skipped=True)
+    prefix = "OPENCODE_ONYXIA" if provider == "onyxia" else "OPENCODE_CUSTOM"
+    base_url, api_key = env.get(f"{prefix}_BASE_URL"), env.get(f"{prefix}_API_KEY")
+    if not base_url or not api_key:
+        return ModelCheck(False, f"{prefix}_BASE_URL / {prefix}_API_KEY manquants")
+    req = urllib.request.Request(base_url.rstrip("/") + "/models",
+                                 headers={"Authorization": f"Bearer {api_key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:   # URL de la config du job
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return ModelCheck(True, f"{base_url}/models absent (HTTP 404) : liste des modeles "
+                              "non verifiable, pre-controle ignore", skipped=True)
+        hint = " : cle refusee" if e.code in (401, 403) else ""
+        return ModelCheck(False, f"{base_url}/models -> HTTP {e.code}{hint}")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return ModelCheck(False, f"{base_url} injoignable : {_one_line(str(e), 200)}")
+    except json.JSONDecodeError:
+        return ModelCheck(True, f"{base_url}/models ne rend pas du JSON : liste des modeles "
+                          "non verifiable, pre-controle ignore", skipped=True)
+    ids = _model_ids(payload)
+    if model_id in ids:
+        undeclared = undeclared_in_bench(model_id, configs_dir) if provider == "onyxia" else ""
+        if undeclared:
+            return ModelCheck(False, undeclared)
+        return ModelCheck(True, f"passerelle OK, modele `{model_id}` disponible")
+    shown = ", ".join(sorted(ids)[:10]) or "(liste vide)"
+    return ModelCheck(False, f"modele `{model_id}` absent de {base_url}/models ; "
+                      f"disponibles : {shown}{' ...' if len(ids) > 10 else ''}")
+
+
+# ---------------------------------------------------------------------------------------------
 class _BenchOptions(InstalledAgentOptions):
     """Champs communs, ajoutes aux options de chaque agent Harbor."""
 
@@ -197,7 +391,25 @@ class _BenchAgent:
 
     @classmethod
     def check_model_credentials(cls, connection, *, kwargs, env, explicit_env=None) -> None:
-        """Presence des cles : Harbor resout `agents[].env` au lancement du job."""
+        """Pre-controle de `harbor run` (cf. docstring du module). `env` = env de l'hote +
+        `agents[].env` resolu : les cles memes que recevront les essais."""
+        model = kwargs.get("model_name") or ""
+        if (cls.AGENT, model) in _CHECKED:
+            return
+        wrong = agent_mismatch(cls.AGENT, model)
+        res = ModelCheck(False, wrong) if wrong else cls._check_model(model, env, kwargs)
+        if not res.ok:
+            raise ValueError(f"pre-controle {cls.name()} refuse (modele `{model}`), aucun essai "
+                             f"lance : {res.message}")
+        # une ligne visible (journaux Argo) : le logger de Harbor n'affiche pas le niveau info
+        print(f"[bench] pre-controle {cls.name()}{' ignore' if res.skipped else ''} : "
+              f"{res.message}", file=sys.stderr)
+        _CHECKED.add((cls.AGENT, model))
+
+    @classmethod
+    def _check_model(cls, model: str, env: Mapping[str, str],
+                     kwargs: Mapping[str, object]) -> ModelCheck:
+        raise NotImplementedError
 
     def to_agent_info(self) -> AgentInfo:
         # Harbor agrege ses statistiques par nom d'agent : un nom par barreau, sinon C0..C4
@@ -368,6 +580,10 @@ class BenchOpenCode(_BenchAgent, OpenCodeV2):
         # installation privee puis l'alias `opencode2`, qui peuvent differer.
         return f"{self.BINARY} --version"
 
+    @classmethod
+    def _check_model(cls, model, env, kwargs) -> ModelCheck:
+        return check_opencode(model, env, configs_dir=Path(kwargs.get("configs_dir") or CONFIGS_DIR))
+
     async def _check_binary(self, environment: BaseEnvironment) -> None:
         # parse_version d'OpenCodeV2 refuse une 1.x, et _detect_version rend alors None : un
         # essai sur une vieille image s'arrete ici au lieu de tourner sous un autre opencode.
@@ -405,16 +621,16 @@ class BenchClaudeCode(_BenchAgent, ClaudeCode):
     def _render(self, dest: Path) -> dict[str, str]:
         return render_claude(self._config, self._configs_dir, dest)
 
+    @classmethod
+    def _check_model(cls, model, env, kwargs) -> ModelCheck:
+        return check_claude(model, env)
+
     def _path_prefix(self) -> str:
         # l'installeur officiel depose `claude` dans ~/.local/bin
         return 'PATH="$HOME/.local/bin:$PATH" '
 
     def _argv(self, instruction: str) -> list[str]:
-        # --setting-sources user : seul le settings.json du barreau (dans CLAUDE_CONFIG_DIR)
-        # s'applique ; --strict-mcp-config : aucun serveur MCP herite.
-        return ["claude", "-p", instruction, "--output-format", "stream-json", "--verbose",
-                "--model", self.model_name, "--setting-sources", "user", "--strict-mcp-config",
-                "--no-session-persistence"]
+        return claude_argv(instruction, self.model_name)
 
     def _env(self) -> dict[str, str]:
         # DISABLE_AUTOUPDATER : la version de l'image ne doit pas changer en cours de run.

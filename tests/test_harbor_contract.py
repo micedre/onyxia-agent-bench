@@ -92,17 +92,38 @@ def test_job_stats_are_keyed_by_agent_info_name():
         "bench-opencode-C4__m__d"
 
 
-def test_harbor_agent_preflight_accepts_both_agents(monkeypatch):
-    """Le preflight d'agent de `harbor run` (resolution de connexion + controle des cles) ne
-    doit rien exiger : les cles sont l'affaire du sandbox. Cle Claude absente expres."""
+def test_harbor_agent_preflight_is_ours_alone(monkeypatch):
+    """Le preflight d'agent de `harbor run` : aucune connexion resolue par Harbor
+    (MODEL_CONNECTION = None, cles des fournisseurs absentes expres), puis notre
+    check_model_credentials avec le modele et `agents[].env` resolu. Un ValueError y est affiche
+    puis arrete `harbor run` et `harbor job resume` (code 1)."""
     from harbor.agents.factory import AgentFactory
+    from harbor.cli import jobs
     from harbor.models.trial.config import AgentConfig
+
+    from bench import agents
+    from bench.agents import ModelCheck
     for k in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY"):
         monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("BENCH_TEST_SECRET", "valeur-resolue-0123456789")
+    monkeypatch.setattr(agents, "_CHECKED", set())
+    seen = []
+
+    def record(cls, model, env, kwargs):
+        seen.append((cls.AGENT, model, env.get("BENCH_TEST_KEY"), kwargs.get("bench_config")))
+        return ModelCheck(True, "ok")
+    for cls in (BenchOpenCode, BenchClaudeCode):
+        monkeypatch.setattr(cls, "_check_model", classmethod(record))
     for path, model in (("bench.agents:BenchOpenCode", "onyxia/qwen4-35b-moe"),
                         ("bench.agents:BenchClaudeCode", "claude-opus-5-5")):
         AgentFactory.run_preflight(AgentConfig(import_path=path, model_name=model,
+                                               env={"BENCH_TEST_KEY": "${BENCH_TEST_SECRET}"},
                                                kwargs={"bench_config": "C4"}))
+    assert seen == [("opencode", "onyxia/qwen4-35b-moe", "valeur-resolue-0123456789", "C4"),
+                    ("claude", "claude-opus-5-5", "valeur-resolue-0123456789", "C4")]
+    src = inspect.getsource(jobs._run_preflight)
+    assert "except ValueError" in src and "SystemExit(1)" in src
+    assert "_run_preflight(config)" in inspect.getsource(jobs.resume)
 
 
 def test_session_names_give_the_sandbox_role():

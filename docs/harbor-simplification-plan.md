@@ -282,7 +282,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - [x] Step 6 — minimal tasks (job artifacts, no role markers, no `.harborignore`, `bench task new|sync`) (2026-12-18)
 - [x] Step 7 — reference solutions as Harbor oracles (2026-12-18)
 - [x] Step 8 — opencode 2.x only (2026-12-18)
-- [ ] Step 9 — preflight inside `harbor run`
+- [x] Step 9 — preflight inside `harbor run` (2026-12-18)
 - [ ] Step 10 — lighter sandbox and job generation
 - [ ] Step 11 — ingest without the legacy record machinery
 - [ ] Step 12 — docs and memory
@@ -411,4 +411,28 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - **At merge:** `.github/workflows/pod-image.yml` rebuilds the `-opencode2.6.1` tag on `main`
   (main republishes its tags), replacing the digest `sha256:1e092a3a…` used by the re-baseline.
   Re-point it with the `restore_digest` input if the exact image matters.
+
+**2026-12-18, step 9.**
+- `_BenchAgent.check_model_credentials` checks agent vs model (no call), then
+  `check_opencode` (GET `/models` + `undeclared_in_bench`) or `check_claude` (`claude -p`). It
+  uses the `env` Harbor passes in: host env plus the resolved `agents[].env`, the very keys the
+  trials get.
+- One call per (agent, model) in the process (`_CHECKED`); failures are not cached. Refusal is a
+  `ValueError`: Harbor prints it and exits 1 before the first trial, for `run` and `resume`.
+  `regrade` skips it (derived job); `--skip-credential-checks` bypasses it. OK or skipped prints
+  one `[bench] pre-controle …` line on stderr, because Harbor's logger drops INFO.
+- `claude_argv()` is shared by the trial command and the Claude check, so their options cannot
+  drift.
+- `bench/preflight.py`, `bench preflight` and its `--base-url` helper are deleted. A custom
+  endpoint is now just `OPENCODE_CUSTOM_*` in the env of `harbor run`.
+- Argo: the step is gone. On a refused `harbor run`, its `pre-controle … refuse …` line becomes
+  the workflow `result` (`echec : …`), next to the summaries of jobs that did run. A test runs the
+  real bilan script through a fake `uv`.
+- Tests:
+  - `tests/test_preflight.py` ported, plus the Harbor path (`AgentFactory.run_preflight`: 5
+    rungs = 1 call with the job's keys; refusal = ValueError; skip flag);
+  - the contract test pins the call and the `ValueError` → exit 1 handling;
+  - FakeLLM's `GET /models` lists `qwen4-35b-moe`, so the e2e tests keep the preflight on; the
+    pipeline fixture starts one.
+- Lint: 30 errors (was 34).
 
