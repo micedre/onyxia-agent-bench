@@ -13,16 +13,22 @@ import pytest
 import yaml
 
 from bench.core.registry import discover_tasks
-from bench.jobgen import build_jobs, command, secret_keys, select_tasks
+from bench.jobgen import agent_env, agent_keys, build_jobs, command, select_tasks
 from bench.plugins import BREAKER_FILE
 
 REPO = Path(__file__).resolve().parent.parent
 GRADED = REPO / "tests" / "resources" / "harbor_graded"
 SAMPLE = REPO / "tests" / "resources" / "opencode_run_sample.ndjson"
+# Harbor masque toute valeur de cle, quelle que soit sa longueur : une cle factice courte
+# (« x ») abimerait tous les fichiers de l'essai.
+KEY = "sk-fake-pipeline-key-0123456789"
 FAKE = """#!/bin/sh
 if [ "$1" = "--version" ]; then echo "opencode v0.0-fake"; exit 0; fi
 case "$(cat "$(dirname "$0")/mode")" in
   ok) echo ok > result.txt && git add result.txt && git commit -qm resultat
+      cat "$(dirname "$0")/sample.ndjson"; exit 0 ;;
+  env) env | sort; env | sort >&2; env > env.txt; echo ok > result.txt
+      git add result.txt env.txt && git commit -qm resultat
       cat "$(dirname "$0")/sample.ndjson"; exit 0 ;;
   *)  echo "Error: rien" >&2; exit 1 ;;
 esac
@@ -38,7 +44,7 @@ def fake_env(tmp_path):
     (bin_dir / "sample.ndjson").write_text(SAMPLE.read_text())
     env = {**os.environ, "HARBOR_TELEMETRY": "off",
            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
-           "OPENCODE_ONYXIA_BASE_URL": "http://127.0.0.1:9/v1", "OPENCODE_ONYXIA_API_KEY": "x"}
+           "OPENCODE_ONYXIA_BASE_URL": "http://127.0.0.1:9/v1", "OPENCODE_ONYXIA_API_KEY": KEY}
     return bin_dir, env
 
 
@@ -84,8 +90,16 @@ def test_job_config_is_complete():
     assert all_ids == sorted(tasks)
     with pytest.raises(ValueError, match="inconnues"):
         select_tasks(tasks, "t01_s3_parquet,t14_fix_pipeline", "context")
-    assert secret_keys("claude", "claude-opus-5-5", {}) == ["CLAUDE_CODE_OAUTH_TOKEN"]
-    assert secret_keys("opencode", "custom/m", {})[0] == "OPENCODE_CUSTOM_BASE_URL"
+    assert agent_keys("claude", "claude-opus-5-5", {}) == ["CLAUDE_CODE_OAUTH_TOKEN"]
+    assert agent_keys("opencode", "custom/m", {})[0] == "OPENCODE_CUSTOM_BASE_URL"
+    # cles par gabarit dans chaque agent (Harbor les resout), jamais en option du sandbox
+    for a in main["agents"]:
+        assert a["env"] == {"OPENCODE_ONYXIA_BASE_URL": "${OPENCODE_ONYXIA_BASE_URL}",
+                            "OPENCODE_ONYXIA_API_KEY": "${OPENCODE_ONYXIA_API_KEY}"}
+    assert "secret_keys" not in main["environment"]["kwargs"]
+    with pytest.raises(ValueError) as e:
+        agent_env(["OPENCODE_ONYXIA_API_KEY", "MLFLOW_TRACKING_PASSWORD"])
+    assert "MLFLOW_TRACKING_PASSWORD" in str(e.value)
     cmd = command(Path("j.yaml"))
     assert "--plugin bench" in cmd and "PYTHONPATH" not in cmd
 
@@ -117,6 +131,27 @@ def test_campaign_end_to_end(tmp_path, fake_env):
     stats = json.loads((job_dir / "result.json").read_text())["stats"]["evals"]
     metric = next(iter(stats.values()))["metrics"][0]
     assert metric["n_valid"] == 2 and metric["combined"] == 1.0      # tasks/metric.py
+
+
+def test_agent_key_is_scrubbed_from_every_file_of_the_job(tmp_path, fake_env):
+    """Un agent qui affiche son environnement (stdout = transcript, stderr, fichier commite du
+    workspace) : la cle l'a bien atteint, mais aucun fichier du job ni du resume ne la contient
+    (Harbor masque les valeurs de `agents[].env` dans chaque essai a sa fin). Et l'agent ne
+    l'enregistre jamais lui-meme (bench-agent.json)."""
+    bin_dir, env = fake_env
+    (bin_dir / "mode").write_text("env")
+    job_dir, run_dir = _run_job(tmp_path, env, seeds=1)
+    redacted = 0
+    for path in [*job_dir.rglob("*"), *run_dir.rglob("*")]:
+        if path.is_file() and not path.is_symlink():
+            data = path.read_bytes()
+            assert KEY.encode() not in data, path
+            redacted += data.count(b"[REDACTED]")
+    assert redacted >= 2 * 3       # 2 essais x (transcript, stderr, env.txt) au moins
+    for meta in job_dir.glob("*/agent/bench-agent.json"):
+        assert "OPENCODE_ONYXIA_API_KEY" not in meta.read_text()
+    summary = json.loads((run_dir / "summary.json").read_text())
+    assert summary["n_cells"] == 2
 
 
 def test_breaker_stops_the_job(tmp_path, fake_env):

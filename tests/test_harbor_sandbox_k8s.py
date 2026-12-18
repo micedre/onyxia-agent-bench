@@ -22,7 +22,7 @@ IMAGE = "example.org/image:tag"
 
 
 def _env(tmp_path: Path, *, role: str | None, session: str = "t__abc__env",
-         secret: str | None = "run-secret", **options) -> OnyxiaK8sEnvironment:
+         **options) -> OnyxiaK8sEnvironment:
     trial = tmp_path / "trial"
     trial.mkdir(exist_ok=True)
     env_vars = {sk.ROLE_ENV: role} if role else {}
@@ -31,7 +31,7 @@ def _env(tmp_path: Path, *, role: str | None, session: str = "t__abc__env",
         trial_paths=TrialPaths(trial),
         task_env_config=EnvironmentConfig(docker_image=IMAGE, workdir="/tmp/bench-cell",
                                           env=env_vars),
-        namespace="ns", secret_name=secret, run_id="run 1", **options)
+        namespace="ns", run_id="run 1", **options)
 
 
 def _container(env: OnyxiaK8sEnvironment) -> dict:
@@ -48,12 +48,15 @@ def test_job_name_is_dns1123_short_and_stable():
     assert sk.k8s_job_name(long + "x") != sk.k8s_job_name(long + "y")
 
 
-def test_agent_pod_gets_the_secret_and_verifier_pod_does_not(tmp_path):
+def test_no_pod_mounts_a_secret(tmp_path):
+    """Les cles de l'agent passent par l'env des exec (Harbor), jamais par le pod."""
     agent = _env(tmp_path, role="agent")
-    assert agent.role == "agent"
-    assert _container(agent)["envFrom"] == [{"secretRef": {"name": "run-secret"}}]
     verifier = _env(tmp_path, role="verifier", session="t__abc__verifier__trial")
-    assert verifier.role == "verifier" and "envFrom" not in _container(verifier)
+    assert (agent.role, verifier.role) == ("agent", "verifier")
+    for env in (agent, verifier):
+        c = _container(env)
+        assert "envFrom" not in c
+        assert {e["name"] for e in c["env"]} == set(sk.GIT_IDENTITY_ENV)
 
 
 def test_role_falls_back_on_harbor_session_naming(tmp_path):
@@ -94,7 +97,8 @@ def test_default_resources_are_2gi_requested_8gi_limit(tmp_path):
                                            ("verifier", "t__abc__verifier__trial")])
 def test_image_option_overrides_the_task_image_everywhere(tmp_path, role, session, monkeypatch):
     """`image` (bench job --trial-image) remplace l'image du task.toml pour les deux pods, et
-    c'est elle que le verifier enregistre (BENCH_IMAGE)."""
+    c'est elle que le verifier enregistre (BENCH_IMAGE). L'agent ne voit pas le nom de l'image :
+    il menait au depot public, et a ses graders."""
     assert _container(_env(tmp_path, role=role, session=session))["image"] == IMAGE
     other = "example.org/autre:2"
     env = _env(tmp_path, role=role, session=session, image=other)
@@ -108,7 +112,7 @@ def test_image_option_overrides_the_task_image_everywhere(tmp_path, role, sessio
     env._pod_name = "pod-1"
     assert asyncio.run(env.exec("true")).return_code == 0
     script = (tmp_path / "stdin").read_text()
-    assert other in script and IMAGE not in script
+    assert (other in script) is (role == "verifier") and IMAGE not in script
 
 
 def test_exec_script_preserves_values_and_rejects_bad_names(tmp_path):
@@ -181,7 +185,6 @@ def fake_kubectl(tmp_path, monkeypatch):
     fake.chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("KLOG", str(log))
-    monkeypatch.setattr(sk, "_SECRETS_READY", set())
 
     def calls() -> list[tuple[list[str], bytes | None]]:
         out = []
@@ -197,72 +200,34 @@ def _opts(**kw) -> sk.OnyxiaK8sOptions:
     return sk.OnyxiaK8sOptions(namespace="ns", run_id="run 1", **kw)
 
 
-def test_secret_is_created_once_from_named_env_vars(fake_kubectl):
-    environ = {"OPENCODE_ONYXIA_BASE_URL": "https://llm.example", "OPENCODE_ONYXIA_API_KEY": "k-123"}
-    opts = _opts(secret_keys=list(environ))
-    assert sk.ensure_secret("ns", opts, environ) == "bench-run-1-agent"
-    assert sk.ensure_secret("ns", opts, environ) == "bench-run-1-agent"   # deja cree
-    calls = fake_kubectl()
-    assert len(calls) == 1
-    argv, stdin = calls[0]
-    assert argv == ["apply", "-f", "-"]
-    manifest = __import__("json").loads(stdin)
-    assert manifest["kind"] == "Secret" and manifest["stringData"] == environ
-    assert manifest["metadata"]["labels"]["bench/run-id"] == "run-1"
-    assert manifest["metadata"]["labels"]["bench/campaign"] == "run-1"     # defaut : run_id
-    assert "k-123" not in " ".join(argv)
+def test_agent_keys_reach_only_the_agent_exec_by_stdin(tmp_path, fake_kubectl):
+    """Harbor injecte `agents[].env` par `scoped_exec_env` autour de l'agent (setup + run) : la
+    cle part dans le script sur stdin, jamais en argv ni dans le manifeste du pod ; hors de ce
+    bloc (verifier, artefacts), aucun exec ne la porte."""
+    key = "sk-fake-k8s-key-0123456789"
+    env = _env(tmp_path, role="agent")
+    env._pod_name = "pod-1"
+    with env.scoped_exec_env({"OPENCODE_ONYXIA_API_KEY": key}):
+        asyncio.run(env.exec("opencode run x"))
+    asyncio.run(env.exec("tar -czf - /logs"))
+    (argv1, stdin1), (argv2, stdin2) = fake_kubectl()
+    assert f"OPENCODE_ONYXIA_API_KEY={key}" in stdin1.decode().splitlines()
+    assert key not in " ".join(argv1 + argv2) and key.encode() not in stdin2
+    assert key not in __import__("json").dumps(env._manifest())
 
 
-def test_secret_keys_are_allowlisted_and_never_echoed(fake_kubectl):
-    with pytest.raises(ValueError) as e:
-        sk.ensure_secret("ns", _opts(secret_keys=["MLFLOW_TRACKING_PASSWORD"]),
-                         {"MLFLOW_TRACKING_PASSWORD": "pw-value"})
-    assert "MLFLOW_TRACKING_PASSWORD" in str(e.value) and "pw-value" not in str(e.value)
-    with pytest.raises(ValueError, match="absentes.*OPENCODE_ONYXIA_API_KEY"):
-        sk.ensure_secret("ns", _opts(secret_keys=["OPENCODE_ONYXIA_API_KEY"]), {})
-    assert fake_kubectl() == []
-
-
-def test_agent_pod_mounts_the_derived_secret_name(tmp_path):
-    trial = tmp_path / "trial"
-    trial.mkdir()
-    env = OnyxiaK8sEnvironment(
-        environment_dir=tmp_path, environment_name="t", session_id="t__abc__env",
-        trial_paths=TrialPaths(trial),
-        task_env_config=EnvironmentConfig(docker_image=IMAGE, workdir="/tmp/bench-cell",
-                                          env={sk.ROLE_ENV: "agent"}),
-        namespace="ns", run_id="run 1", secret_keys=["OPENCODE_ONYXIA_API_KEY"])
-    assert _container(env)["envFrom"] == [{"secretRef": {"name": "bench-run-1-agent"}}]
-
-
-def test_delete_secret(fake_kubectl):
-    sk._SECRETS_READY.add(("ns", "bench-run-1-agent"))
-    sk.delete_secret("ns", "bench-run-1-agent")
-    (argv, _), = fake_kubectl()
-    assert argv[:5] == ["delete", "secret", "bench-run-1-agent", "-n", "ns"]
-    assert ("ns", "bench-run-1-agent") not in sk._SECRETS_READY
-
-
-def test_preflight_checks_rights_keys_and_sweeps_only_this_run(fake_kubectl, monkeypatch):
-    monkeypatch.setenv("OPENCODE_ONYXIA_API_KEY", "k-123")
-    OnyxiaK8sEnvironment.preflight({"namespace": "ns", "run_id": "run 1",
-                                    "secret_keys": ["OPENCODE_ONYXIA_API_KEY"]})
+def test_preflight_checks_rights_and_sweeps_only_this_run(fake_kubectl):
+    OnyxiaK8sEnvironment.preflight({"namespace": "ns", "run_id": "run 1"})
     calls = [argv for argv, _ in fake_kubectl()]
     checked = {(a[2], a[3], *[x for x in a[4:] if x.startswith("--subresource")])
                for a in calls if a[:2] == ["auth", "can-i"]}
     # sous-ressource par --subresource : `pods/exec` voudrait dire « le pod nomme exec »
     assert checked == {("create", "jobs"), ("delete", "jobs"),
-                       ("create", "pods", "--subresource=exec"),
-                       ("create", "secrets"), ("delete", "secrets")}
+                       ("create", "pods", "--subresource=exec")}
     (sweep,) = [a for a in calls if a[:2] == ["delete", "jobs"]]
     selector = sweep[sweep.index("-l") + 1]
     # jamais un menage global : seulement les Jobs de CE sandbox (bench/role) pour CE run
     assert selector == "app=onyxia-agent-bench,bench/run-id=run-1,bench/role"
-    assert "k-123" not in "".join(" ".join(a) for a in calls)
-    monkeypatch.delenv("OPENCODE_ONYXIA_API_KEY")
-    with pytest.raises(SystemExit, match="OPENCODE_ONYXIA_API_KEY"):
-        OnyxiaK8sEnvironment.preflight({"namespace": "ns",
-                                        "secret_keys": ["OPENCODE_ONYXIA_API_KEY"]})
 
 
 def test_verifier_receives_exactly_the_bench_lib(tmp_path, fake_kubectl):
@@ -280,15 +245,18 @@ def test_verifier_receives_exactly_the_bench_lib(tmp_path, fake_kubectl):
     assert files == sorted(rel for _, rel in lib_files())
 
 
-def test_exec_exports_the_bench_paths(tmp_path, fake_kubectl):
-    env = _env(tmp_path, role="agent")
+@pytest.mark.parametrize("role, session", [("agent", "t__abc__env"),
+                                           ("verifier", "t__abc__verifier__trial")])
+def test_exec_exports_the_bench_paths(tmp_path, fake_kubectl, role, session):
+    env = _env(tmp_path, role=role, session=session)
     env._pod_name = "pod-1"
     asyncio.run(env.exec("true"))
     (_, stdin), = fake_kubectl()
-    script = stdin.decode()
+    lines = stdin.decode().splitlines()
     for line in ("BENCH_WORKDIR=/tmp/bench-cell", "BENCH_LOGS_DIR=/logs",
-                 "BENCH_LIB=/opt/bench-lib", "BENCH_SANDBOX_ROLE=agent"):
-        assert line in script.splitlines()
+                 "BENCH_LIB=/opt/bench-lib", f"BENCH_SANDBOX_ROLE={role}"):
+        assert line in lines
+    assert (f"BENCH_IMAGE={IMAGE}" in lines) is (role == "verifier")
 
 
 def test_container_death_is_recorded_before_deletion(tmp_path):

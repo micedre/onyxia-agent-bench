@@ -15,8 +15,8 @@ Pour chaque essai (`jobs/<job>/<tache>__<id>/`) :
   numerote pas les echantillons.
 
 N'importe pas Harbor : lit les fichiers JSON du job (reste utilisable sur un job archive).
-summary.json et report.md sont ecrits avec les valeurs secretes de l'environnement masquees
-(bench/redact.py) : ils sont faits pour etre commites.
+Les cles de l'agent n'y figurent pas : Harbor les a masquees dans les fichiers de chaque essai a
+sa fin (`Trial._scrub_jobs_dir`, cles passees par `agents[].env`, cf. bench/jobgen.py).
 """
 from __future__ import annotations
 
@@ -29,7 +29,6 @@ from bench.core.common import AGENT_META, AGENT_STDERR, AGENT_TRANSCRIPT, GRADE_
 from bench.core.registry import discover_tasks
 from bench.core.schema import VALID_STATUSES, Check, GradeReport, RunResult, TaskSpec
 from bench.core.transcripts import parse_transcript
-from bench.redact import Redactor
 from bench.report import render_markdown
 from bench.stats import aggregate, build_rec, efficiency_checks, transcript_metrics
 
@@ -156,8 +155,7 @@ def assign_seeds(records: list[dict]) -> None:
 
 
 def ingest(job_dir: Path, tasks_dir: Path, out_dir: Path, *, low: str = "C0",
-           high: str = "C4", extra_meta: dict | None = None,
-           redactor: Redactor | None = None) -> dict:
+           high: str = "C4", extra_meta: dict | None = None) -> dict:
     tasks = discover_tasks(tasks_dir)
     records, warnings = [], []
     for trial in sorted(p for p in job_dir.iterdir() if (p / "result.json").is_file()):
@@ -188,10 +186,8 @@ def ingest(job_dir: Path, tasks_dir: Path, out_dir: Path, *, low: str = "C0",
     summary["records"] = records
     if warnings:
         summary["ingest_warnings"] = warnings
-    red = Redactor.from_env() if redactor is None else redactor
     out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "summary.json").write_text(
-        red.text(json.dumps(summary, indent=2, ensure_ascii=False)), encoding="utf-8")
-    (out_dir / "report.md").write_text(red.text(render_markdown(summary, meta)),
-                                       encoding="utf-8")
+    (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False),
+                                          encoding="utf-8")
+    (out_dir / "report.md").write_text(render_markdown(summary, meta), encoding="utf-8")
     return summary

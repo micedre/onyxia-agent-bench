@@ -22,15 +22,17 @@ modèle, suite ou tâches, configs, seeds, workers). Le pod orchestrateur :
 2. vérifie l'agent et le modèle (`bench preflight`), puis génère la config du job
    (`bench job` → `/work/job-configs/<campagne>.yaml`, plus un job par modèle imposé, ex. t11) ;
 3. lance `harbor run` avec le plugin du banc : coupe-circuit après
-   `max_consecutive_failures` essais perdus sans un token (raison dans `bench-breaker.json`),
-   suppression du Secret de l'agent en fin de job ;
+   `max_consecutive_failures` essais perdus sans un token (raison dans `bench-breaker.json`) ;
 4. ingère chaque job (`bench ingest --mlflow`) : `summary.json` et `report.md` au format
    habituel (`bench compare` les lit), un run parent et un run enfant par essai dans MLflow,
    et l'archive du dossier du job (le pod est éphémère).
 
-Chaque essai = un pod **agent** (seul à recevoir les clés de l'agent) puis un pod **verifier**
-(aucun Secret) qui note le workspace collecté. Le nettoyage de fin de workflow supprime les Jobs
-et le Secret de la campagne entière (label `bench/campaign`), jamais ceux d'une autre campagne.
+Chaque essai = un pod **agent** puis un pod **verifier** qui note le workspace collecté. Les clés
+de l'agent ne sont dans aucun objet Kubernetes : Harbor les lit dans l'environnement du pod
+orchestrateur (`agents[].env` du job) et les ajoute à l'environnement des seules commandes de
+l'agent, envoyé par stdin à `kubectl exec` ; le verifier ne les reçoit jamais. Le nettoyage de fin
+de workflow supprime les Jobs de la campagne entière (label `bench/campaign`), jamais ceux d'une
+autre campagne.
 
 Ressources des pods d'essai : `trial_mem_request`/`trial_mem_limit` (2Gi/8Gi) et
 `trial_cpu_request`/`trial_cpu_limit` (500m/2). Les agents tués (`OOMKilled`) de la phase 6
@@ -43,9 +45,9 @@ réglage réserve toute la limite sur le nœud).
 `task.toml`, par exemple pour comparer deux versions d'opencode ; l'image utilisée est
 enregistrée dans le rapport de notation de chaque essai.
 
-Les fichiers envoyés à MLflow (archive du job, `summary.json`, `report.md`, paramètres) ont les
-valeurs secrètes du Secret masquées (`<masque:NOM>`, `bench/redact.py`) : un agent qui
-affiche son environnement y écrit sa clé LLM.
+Un agent qui affiche son environnement écrit sa clé LLM dans ses sorties : Harbor la remplace par
+`[REDACTED]` dans tous les fichiers de l'essai, à la fin de chacun, avant l'ingestion et l'envoi à
+MLflow (archive du job, `summary.json`, `report.md`, paramètres).
 
 ```bash
 kubectl apply -f argo/harbor-workflowtemplate.yaml
@@ -185,8 +187,8 @@ d'Argo) se change dans `rbac.yaml`, `benchmark-workflowtemplate.yaml` et `benchm
 
 ## Arrêt et nettoyage
 
-`argo stop <workflow>` / `kubectl delete workflow <nom>` : l'étape `onExit` supprime les Jobs de cellule
-et le Secret du run (`-l app=onyxia-agent-bench,bench/run-id=<run>`), qui contient la clé de l'agent.
+`argo stop <workflow>` / `kubectl delete workflow <nom>` : l'étape `onExit` supprime les Jobs d'essai
+de la campagne (`-l app=onyxia-agent-bench,bench/campaign=<campagne>`).
 Les Jobs ont de toute façon `activeDeadlineSeconds` et `ttlSecondsAfterFinished`. Les workflows
 terminés sont supprimés au bout de 7 jours (les résultats sont dans MLflow) ; le workflow entier est
 plafonné à 48 h (`activeDeadlineSeconds`).

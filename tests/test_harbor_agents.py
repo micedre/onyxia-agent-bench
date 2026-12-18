@@ -171,7 +171,6 @@ def fake_opencode(tmp_path, monkeypatch):
     exe.chmod(0o755)
     # PATH sans le vrai opencode eventuel de l'hote
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin")
-    monkeypatch.setenv("OPENCODE_ONYXIA_API_KEY", "cle-de-test")
 
     def set_behaviour(stdout: str, rc: int):
         (bin_dir / "stdout.ndjson").write_text(stdout)
@@ -179,8 +178,10 @@ def fake_opencode(tmp_path, monkeypatch):
     return bin_dir, set_behaviour
 
 
-def _run_agent(tmp_path: Path, agent, *, secret_keys=(),
+def _run_agent(tmp_path: Path, agent, *,
                dead_after_exec: bool = False) -> tuple[AgentContext, Exception | None]:
+    """Comme un Trial de Harbor : `agents[].env` (ici `extra_env` de l'agent) scope autour du
+    setup et du run de l'agent, sur le sandbox local."""
     trial = tmp_path / "trial"
     trial.mkdir(exist_ok=True)
     env = LocalProcessEnvironment(
@@ -188,34 +189,38 @@ def _run_agent(tmp_path: Path, agent, *, secret_keys=(),
         session_id="probe__abc__env", trial_paths=TrialPaths(trial),
         task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell",
                                           env={"BENCH_SANDBOX_ROLE": "agent"}),
-        root_dir=str(tmp_path / "roots"), secret_keys=list(secret_keys))
+        root_dir=str(tmp_path / "roots"))
     context = AgentContext()
+
+    async def agent_phase():
+        await agent.setup(env)
+        if dead_after_exec:     # comme un pod tue (OOM) : plus d'echange apres l'exec
+            real_exec = env.exec
+
+            async def exec_then_die(*a, **k):
+                res = await real_exec(*a, **k)
+                if "opencode run" in (a[0] if a else k.get("command", "")):
+                    env.upload_file = env.download_file = dead
+                return res
+
+            async def dead(*a, **k):
+                raise RuntimeError("container not found (\"cell\")")
+            env.exec = exec_then_die
+        try:
+            await agent.run("Ecris result.txt", env, context)
+        except Exception as e:  # noqa: BLE001 - renvoyee au test
+            return e
+        finally:
+            agent.populate_context_post_run(context)
+        return None
 
     async def go():
         await env.start(force_build=False)
         try:
-            await agent.setup(env)
-            if dead_after_exec:     # comme un pod tue (OOM) : plus d'echange apres l'exec
-                real_exec = env.exec
-
-                async def exec_then_die(*a, **k):
-                    res = await real_exec(*a, **k)
-                    if "opencode run" in (a[0] if a else k.get("command", "")):
-                        env.upload_file = env.download_file = dead
-                    return res
-
-                async def dead(*a, **k):
-                    raise RuntimeError("container not found (\"cell\")")
-                env.exec = exec_then_die
-            try:
-                await agent.run("Ecris result.txt", env, context)
-            except Exception as e:  # noqa: BLE001 - renvoyee au test
-                return e
-            finally:
-                agent.populate_context_post_run(context)
+            with env.scoped_exec_env(agent.extra_env):
+                return await agent_phase()
         finally:
             await env.stop(delete=True)
-        return None
 
     return context, asyncio.run(go())
 
@@ -224,8 +229,9 @@ def test_local_run_renders_the_rung_globally(tmp_path, fake_opencode):
     bin_dir, set_behaviour = fake_opencode
     set_behaviour(SAMPLE, 0)
     logs = tmp_path / "logs"
-    agent = BenchOpenCode(logs_dir=logs, model_name=MODEL, bench_config="C4")
-    context, failure = _run_agent(tmp_path, agent, secret_keys=["OPENCODE_ONYXIA_API_KEY"])
+    agent = BenchOpenCode(logs_dir=logs, model_name=MODEL, bench_config="C4",
+                          extra_env={"OPENCODE_ONYXIA_API_KEY": "cle-de-test-0123456789"})
+    context, failure = _run_agent(tmp_path, agent)
     assert failure is None
     seen = dict(line.split("=", 1) for line in (bin_dir / "seen.txt").read_text().splitlines()
                 if "=" in line and not line.startswith("./"))
@@ -237,7 +243,7 @@ def test_local_run_renders_the_rung_globally(tmp_path, fake_opencode):
     assert sorted(files) == sorted(expected)
     assert seen["XDG_CONFIG_HOME"].endswith("/tmp/bench-xdg-config")
     assert seen["PWD"].endswith("/tmp/bench-cell") and seen["CI"] == "1"
-    assert seen["LAST"] == "Ecris result.txt" and seen["KEY"] == "cle-de-test"
+    assert seen["LAST"] == "Ecris result.txt" and seen["KEY"] == "cle-de-test-0123456789"
     meta = json.loads((logs / AGENT_META).read_text())
     assert meta["config"] == "C4" and meta["outcome"] == "ok" and meta["exit_code"] == 0
     assert meta["transcript_from_exec"] is False
@@ -246,6 +252,8 @@ def test_local_run_renders_the_rung_globally(tmp_path, fake_opencode):
     assert (logs / MEMORY_LOG).read_text().startswith("--- ")
     assert meta["layer_files"] == expected and meta["binary_version"] == "opencode v0.0-fake"
     assert "<instruction>" in meta["argv"] and "Ecris result.txt" not in meta["argv"]
+    # la cle arrive par l'env scope de Harbor : jamais dans ce que l'agent enregistre
+    assert "cle-de-test-0123456789" not in (logs / AGENT_META).read_text()
     assert (logs / TRANSCRIPT).read_text() == SAMPLE
     assert (logs / STDERR).read_text().strip() == "erreur factice"
     t = parse_output(SAMPLE)
@@ -410,13 +418,16 @@ def test_real_cli_c0_vs_c4(tmp_path, import_path, model, kind, keys):
         job.write_text(json.dumps({
             "jobs_dir": str(tmp_path / "jobs"), "n_samples": 1, "n_concurrent_trials": 1,
             "environment": {"import_path": "bench.sandbox_local:LocalProcessEnvironment",
-                            "kwargs": {"root_dir": str(tmp_path / "roots"), "secret_keys": keys}},
+                            "kwargs": {"root_dir": str(tmp_path / "roots")}},
             "agents": [{"import_path": import_path, "model_name": model,
+                        "env": {k: f"${{{k}}}" for k in keys},
                         "kwargs": {"bench_config": c}} for c in ("C0", "C4")],
             "datasets": [{"path": str(GRADED)}]}))
         env = {**os.environ, "HARBOR_TELEMETRY": "off",
-               "OPENCODE_ONYXIA_BASE_URL": fake.base_url, "OPENCODE_ONYXIA_API_KEY": "factice",
-               "ANTHROPIC_BASE_URL": fake.root_url, "ANTHROPIC_API_KEY": "sk-ant-factice"}
+               "OPENCODE_ONYXIA_BASE_URL": fake.base_url,
+               "OPENCODE_ONYXIA_API_KEY": "cle-factice-opencode-0123456789",
+               "ANTHROPIC_BASE_URL": fake.root_url,
+               "ANTHROPIC_API_KEY": "sk-ant-cle-factice-0123456789"}
         # le PATH local reduit du sandbox doit trouver claude (~/.local/bin) ; BENCH_OPENCODE_BIN
         # (cf. plus bas) passe devant pour rejouer le test avec une autre version d'opencode
         env["PATH"] = f"{Path.home() / '.local' / 'bin'}{os.pathsep}{env['PATH']}"
@@ -494,14 +505,15 @@ def test_real_opencode_refusal_ends_or_continues_the_session(tmp_path):
         job.write_text(json.dumps({
             "jobs_dir": str(tmp_path / "jobs"), "n_samples": 1, "n_concurrent_trials": 1,
             "environment": {"import_path": "bench.sandbox_local:LocalProcessEnvironment",
-                            "kwargs": {"root_dir": str(tmp_path / "roots"),
-                                       "secret_keys": ["OPENCODE_ONYXIA_BASE_URL",
-                                                       "OPENCODE_ONYXIA_API_KEY"]}},
+                            "kwargs": {"root_dir": str(tmp_path / "roots")}},
             "agents": [{"import_path": "bench.agents:BenchOpenCode", "model_name": MODEL,
+                        "env": {k: f"${{{k}}}" for k in ("OPENCODE_ONYXIA_BASE_URL",
+                                                         "OPENCODE_ONYXIA_API_KEY")},
                         "kwargs": {"bench_config": c}} for c in ("C0", "C4")],
             "datasets": [{"path": str(GRADED)}]}))
         env = {**os.environ, "HARBOR_TELEMETRY": "off",
-               "OPENCODE_ONYXIA_BASE_URL": fake.base_url, "OPENCODE_ONYXIA_API_KEY": "factice",
+               "OPENCODE_ONYXIA_BASE_URL": fake.base_url,
+               "OPENCODE_ONYXIA_API_KEY": "cle-factice-opencode-0123456789",
                "PATH": f"{Path(binary).parent}{os.pathsep}{os.environ['PATH']}"}
         r = subprocess.run([str(Path(sys.executable).parent / "harbor"), "run", "-c", str(job),
                             "--job-name", "refus", "-y"], cwd=REPO, env=env, capture_output=True,

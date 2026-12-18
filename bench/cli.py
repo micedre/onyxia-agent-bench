@@ -59,7 +59,7 @@ def cmd_job(args) -> None:
     import yaml
 
     from bench.core.registry import discover_tasks
-    from bench.jobgen import build_jobs, command, secret_keys, select_tasks
+    from bench.jobgen import build_jobs, command, select_tasks
     from bench.layers import load_ladder
 
     tasks_dir = Path(args.tasks_dir).resolve()
@@ -97,8 +97,7 @@ def cmd_job(args) -> None:
         print(f"{path} : {len(ids)} tache(s) x {len(configs)} barreau(x) x {args.seeds} "
               f"seed(s), modele {cfg['agents'][0]['model_name']}")
         print(f"  {command(path, ingest_dir=Path(args.ingest_dir) if args.ingest_dir else None)}")
-    missing = sorted({k for cfg in jobs
-                      for k in secret_keys(args.agent, cfg["agents"][0]["model_name"])
+    missing = sorted({k for cfg in jobs for k in cfg["agents"][0]["env"]
                       if not os.environ.get(k)})
     if missing:
         print(f"[attention] a exporter avant `harbor run` : {', '.join(missing)}")

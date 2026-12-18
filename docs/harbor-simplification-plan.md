@@ -277,7 +277,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - [x] Step 1 — delete the legacy harness (2026-12-18)
 - [x] Step 2 — restructure into `bench/` + `bench/core/` (2026-12-18)
 - [x] Step 3 — installable package, plugin by name (2026-12-18)
-- [ ] Step 4 — agent keys through Harbor (no k8s Secret, no `redact.py`)
+- [x] Step 4 — agent keys through Harbor (no k8s Secret, no `redact.py`) (2026-12-18)
 - [ ] Step 5 — Harbor-native resources with a request floor
 - [ ] Step 6 — minimal tasks (job artifacts, no role markers, no `.harborignore`, `bench task new|sync`)
 - [ ] Step 7 — reference solutions as Harbor oracles
@@ -327,4 +327,17 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
   editable mode. Plain `uv run pytest` now works.
 - Careful: plain `uv sync` drops the `grading` extra that the grader tests need. Use
   `uv sync --extra grading` locally. The Argo orchestrator keeps `uv sync --frozen`: it grades nothing.
+
+**2026-12-18, step 4.**
+- `jobgen.agent_keys()` / `agent_env()`: `${K}` templates in `agents[].env`, allowlist
+  `ALLOWED_AGENT_KEYS`.
+- No Secret any more (sandbox, plugin, Argo cleanup, RBAC with no `secrets` rule). `BENCH_IMAGE`
+  goes to the verifier only.
+- Harbor scrubs ANY value of a sensitive-named key, whatever its length (no minimum, unlike the old
+  redact.py's 8 chars). A short test key (`"x"`) would turn every "x" in the trial files into
+  `[REDACTED]`, so tests use long fake keys.
+- The end-to-end test `test_agent_key_is_scrubbed_from_every_file_of_the_job` was mutation-checked
+  two ways: a `sitecustomize` that disables `Trial._scrub_jobs_dir` makes it find the raw key, and
+  removing `agents[].env` from jobgen leaves nothing redacted.
+- `README.md` still describes the Secret: rewritten in step 12. `argo/README.md` is already updated.
 

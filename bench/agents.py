@@ -18,10 +18,11 @@ trajectoire (`harbor view`). Elles remplacent :
 * la classification des fins de run, calee sur les statuts de l'ancien harnais (cell_status,
   tag legacy-harness-v0), voir `failure_for()` et `BENCH_ERROR_POLICY`.
 
-Aucun identifiant ne passe par ces agents : les cles arrivent dans le pod par le Secret du run
-(`envFrom`), ou par `secret_keys` du sandbox local. Harbor ne resout donc aucune connexion modele
-(`MODEL_CONNECTION = None`, pas de controle de credentials) : le routage est celui de la config
-rendue (`{env:OPENCODE_ONYXIA_API_KEY}`...).
+Les cles arrivent par `agents[].env` du job (gabarits `${NOM}`, bench/jobgen.py) : Harbor les
+resout sur l'hote et les ajoute a l'env des seuls exec de l'agent. `MODEL_CONNECTION = None` :
+Harbor les transmet telles quelles, sans resoudre de connexion modele ; le routage est celui de
+la config rendue (`{env:OPENCODE_ONYXIA_API_KEY}`...). `_meta()` n'enregistre que l'env propre
+au banc, jamais ces cles.
 
 Le delai de l'agent est celui de Harbor (`[agent].timeout_sec` de la tache) : a l'expiration,
 Harbor annule `run()`, le sandbox tue le groupe de processus (TERM puis KILL), et la sortie deja
@@ -232,7 +233,7 @@ class _BenchAgent:
 
     @classmethod
     def check_model_credentials(cls, connection, *, kwargs, env, explicit_env=None) -> None:
-        """Les cles sont controlees par le preflight du sandbox (`secret_keys`)."""
+        """Presence des cles : Harbor resout `agents[].env` au lancement du job."""
 
     def to_agent_info(self) -> AgentInfo:
         # Harbor agrege ses statistiques par nom d'agent : un nom par barreau, sinon C0..C4

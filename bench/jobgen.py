@@ -8,9 +8,12 @@ ce qu'il ne faut pas oublier a la main :
   est re-essayee, notee et comptee valide) ;
 * nouvel essai seulement sur `EnvironmentStartTimeoutError` (pod jamais pret), une fois ;
 * metrique `tasks/metric.py` (moyenne par axe sur les essais valides qui le mesurent) ;
-* `run_id` du sandbox = nom du job : unique par job (le menage du preflight et le Secret de
-  l'agent en dependent, cf. sandbox_k8s) ;
-* cles de l'agent par NOM seulement (`secret_keys`), choisies comme l'ancien `bench run`.
+* `run_id` du sandbox = nom du job : unique par job (le menage du preflight en depend, cf.
+  sandbox_k8s) ;
+* cles de l'agent en gabarits `${NOM}` (`agents[].env`) : Harbor les resout sur l'hote au
+  lancement (variable absente -> arret avant tout pod), ne les injecte que dans les exec de
+  l'agent (jamais dans le verifier), n'enregistre que les gabarits dans config.json, et masque
+  les valeurs dans les fichiers de chaque essai (`Trial._scrub_jobs_dir` : noms en KEY, TOKEN...).
 
 Une tache qui impose son modele (`[metadata].model`, ex. t11 : modele vision) part dans un job a
 part, suffixe par ce modele (opencode seulement, comme avant).
@@ -60,8 +63,18 @@ def select_tasks(all_tasks: Mapping[str, TaskSpec], tasks: str | None,
     return chosen
 
 
-def secret_keys(agent: str, model: str, environ: Mapping[str, str] | None = None) -> list[str]:
-    """Variables a transmettre au role agent (noms seulement), comme l'ancien `bench run`."""
+# Seules variables que le banc transmet a un agent : de quoi appeler le modele, rien d'autre
+# (jamais d'identifiants MLflow, S3 ou k8s - cf. README, « Identifiants »).
+ALLOWED_AGENT_KEYS = frozenset({
+    "OPENCODE_ONYXIA_BASE_URL", "OPENCODE_ONYXIA_API_KEY",
+    "OPENCODE_CUSTOM_BASE_URL", "OPENCODE_CUSTOM_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY",
+    "ANTHROPIC_BASE_URL",   # pas un secret : passerelle (ou faux modele de test) pour Claude Code
+})
+
+
+def agent_keys(agent: str, model: str, environ: Mapping[str, str] | None = None) -> list[str]:
+    """Variables a transmettre a l'agent (noms seulement), comme l'ancien `bench run`."""
     env = os.environ if environ is None else environ
     if agent == "claude":
         keys = ["CLAUDE_CODE_OAUTH_TOKEN"]
@@ -69,6 +82,15 @@ def secret_keys(agent: str, model: str, environ: Mapping[str, str] | None = None
     if model.startswith("custom/"):
         return ["OPENCODE_CUSTOM_BASE_URL", "OPENCODE_CUSTOM_API_KEY"]
     return ["OPENCODE_ONYXIA_BASE_URL", "OPENCODE_ONYXIA_API_KEY"]
+
+
+def agent_env(keys: list[str]) -> dict[str, str]:
+    """`agents[].env` : un gabarit `${NOM}` par cle, resolu par Harbor sur l'hote."""
+    refused = sorted(set(keys) - ALLOWED_AGENT_KEYS)
+    if refused:
+        raise ValueError(f"cles refusees pour un agent : {', '.join(refused)} "
+                         f"(autorisees : {', '.join(sorted(ALLOWED_AGENT_KEYS))})")
+    return {k: f"${{{k}}}" for k in keys}
 
 
 def _slug(text: str) -> str:
@@ -92,7 +114,7 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
     jobs = []
     for effective, group in by_model.items():
         job_name = name if effective == model else f"{name}--{_slug(effective)}"
-        env_kwargs = {"secret_keys": secret_keys(agent, effective), **(sandbox_kwargs or {})}
+        env_kwargs = dict(sandbox_kwargs or {})
         if sandbox == "k8s":
             env_kwargs.update({"run_id": job_name, "campaign": name})
         cfg = {
@@ -105,6 +127,7 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
             "override_error_policy": BENCH_ERROR_POLICY,
             "environment": {"import_path": SANDBOXES[sandbox], "kwargs": env_kwargs},
             "agents": [{"import_path": AGENT_CLASSES[agent], "model_name": effective,
+                        "env": agent_env(agent_keys(agent, effective)),
                         "kwargs": {"bench_config": c}} for c in configs],
             "datasets": [{"path": str(tasks_dir), "task_names": [t.id for t in group]}],
             "metrics": [{"type": "uv-script", "kwargs": {"script_path": str(metric)}}],
@@ -115,7 +138,7 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
 
 
 def command(config_path: Path, *, ingest_dir: Path | None = None) -> str:
-    """Commande `harbor run` du job, avec le plugin du banc (coupe-circuit, Secret, ingestion).
+    """Commande `harbor run` du job, avec le plugin du banc (coupe-circuit, ingestion).
     A reprendre telle quelle pour `harbor job resume` (les plugins ne sont pas dans le job)."""
     argv = ["harbor", "run", "-c", str(config_path), "--plugin", PLUGIN]
     if ingest_dir is not None:

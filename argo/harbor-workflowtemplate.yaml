@@ -6,13 +6,14 @@
 #
 # Le pod orchestrateur installe le banc (uv sync : harbor==0.28.0 epingle), verifie l'agent et le
 # modele (bench preflight), genere la config du job (bench job), lance `harbor run` avec le plugin
-# du banc (coupe-circuit, Secret de l'agent), puis ingere le job (bench ingest --mlflow : rapport,
-# runs enfants, archive du job - ce pod est ephemere). Chaque essai = un pod agent (Secret de
-# l'agent seul) puis un pod verifier (aucun Secret) crees par le sandbox onyxia-k8s.
+# du banc (coupe-circuit), puis ingere le job (bench ingest --mlflow : rapport, runs enfants,
+# archive du job - ce pod est ephemere). Chaque essai = un pod agent puis un pod verifier, crees
+# par le sandbox onyxia-k8s ; ni l'un ni l'autre n'a de Secret.
 #
 # Les parametres arrivent au script par l'environnement (jamais interpoles dans le shell), et le
-# Secret du namespace (`secret_name`, cf. argo/README.md) n'est lu que par CE pod - le sandbox en
-# recopie les seules cles de l'agent dans un Secret de run monte sur les pods agent.
+# Secret du namespace (`secret_name`, cf. argo/README.md) n'est lu que par CE pod. Les seules cles
+# de l'agent en partent (`agents[].env` du job) : Harbor les ajoute a l'env des exec de l'agent,
+# envoye par stdin a `kubectl exec` - jamais au pod verifier, jamais dans un objet Kubernetes.
 apiVersion: argoproj.io/v1alpha1
 kind: WorkflowTemplate
 metadata:
@@ -271,8 +272,8 @@ spec:
           PY
           exit "$rc"
 
-    # Nettoyage, meme si le workflow est arrete : Jobs (agent, verifier) et Secret de l'agent de
-    # TOUTE la campagne (label bench/campaign), jamais ceux d'une autre campagne.
+    # Nettoyage, meme si le workflow est arrete : Jobs (agent, verifier) de TOUTE la campagne
+    # (label bench/campaign), jamais ceux d'une autre campagne.
     - name: cleanup
       container:
         image: "{{workflow.parameters.image}}"
@@ -284,7 +285,7 @@ spec:
             label=$(printf '%s' "$name" | sed 's/[^A-Za-z0-9_.-]/-/g; s/^[-_.]*//; s/[-_.]*$//' | cut -c1-63)
             echo "statut du workflow : $WORKFLOW_STATUS ; nettoyage de la campagne '$label'"
             if [ -n "$label" ]; then
-              kubectl delete jobs,secrets -n "$NAMESPACE" -l "app=onyxia-agent-bench,bench/campaign=$label" \
+              kubectl delete jobs -n "$NAMESPACE" -l "app=onyxia-agent-bench,bench/campaign=$label" \
                 --ignore-not-found --wait=false || echo "(nettoyage impossible : voir argo/rbac.yaml)"
             fi
         env:

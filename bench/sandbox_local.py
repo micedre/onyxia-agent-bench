@@ -18,7 +18,7 @@ prefixes que Harbor et le banc utilisent :
   agents et test.sh utilisent `$BENCH_WORKDIR`, `$BENCH_LOGS_DIR`, `$BENCH_LIB` ;
 * l'environnement de l'hote est reduit a une liste blanche (HOME pointe dans la racine : ni la
   config opencode/Claude de l'utilisateur ni ses identifiants ne fuient dans la cellule) ; les
-  cles de l'agent (`secret_keys`, meme liste blanche que le Secret k8s) ne vont qu'au role agent ;
+  cles de l'agent arrivent par Harbor (`agents[].env` du job), dans les seuls exec de l'agent ;
 * chaque `exec()` tourne dans son groupe de processus, tue en bloc a l'expiration, a
   l'annulation et a l'arret du sandbox.
 """
@@ -51,7 +51,6 @@ from bench.core.common import (
     ROLE_AGENT,
     bench_env,
     detect_role,
-    secret_data_from_env,
 )
 from bench.workspace import build_initial_workspace
 
@@ -72,10 +71,6 @@ class LocalProcessOptions(EnvironmentOptions):
     root_dir: str | None = Field(
         default=None, description="Dossier parent des racines de session (defaut : tmp/bench-local).")
     keep: bool = Field(default=False, description="Garder la racine de session apres l'arret.")
-    secret_keys: list[str] = Field(
-        default_factory=list,
-        description="Variables de l'hote transmises au role AGENT seulement "
-                    "(common.ALLOWED_SECRET_KEYS).")
 
 
 class PathMap:
@@ -114,7 +109,6 @@ class LocalProcessEnvironment(BaseEnvironment):
         self.role = detect_role(self.task_env_config.env, self.session_id)
         self._root: Path | None = None
         self._map: PathMap | None = None
-        self._secret_env: dict[str, str] = {}
         self._pgids: set[int] = set()
 
     # ------------------------------------------------------------------ Harbor metadata
@@ -130,16 +124,6 @@ class LocalProcessEnvironment(BaseEnvironment):
         # docker_image est ignore : les outils (opencode, claude, uv, R...) sont ceux de l'hote.
         if not self.task_env_config.workdir:
             raise ValueError("bench-local exige [environment].workdir")
-
-    @classmethod
-    def preflight(cls, kwargs: dict[str, Any] | None = None) -> None:
-        super().preflight(kwargs)
-        opts: LocalProcessOptions = cls.parse_options(kwargs)  # type: ignore[assignment]
-        if opts.secret_keys:
-            try:
-                secret_data_from_env(opts.secret_keys, os.environ)
-            except ValueError as e:
-                raise SystemExit(f"cles de l'agent : {e}") from e
 
     # ------------------------------------------------------------------ chemins
     @property
@@ -171,8 +155,6 @@ class LocalProcessEnvironment(BaseEnvironment):
         workdir = self._host_in_root(self.task_env_config.workdir)
         workdir.mkdir(parents=True, exist_ok=True)
         if self.role == ROLE_AGENT:
-            if self._opts.secret_keys:
-                self._secret_env = secret_data_from_env(self._opts.secret_keys, os.environ)
             await asyncio.to_thread(build_initial_workspace, self.environment_dir, workdir)
         else:
             await asyncio.to_thread(write_lib, self._host(LIB_DIR))
@@ -194,12 +176,12 @@ class LocalProcessEnvironment(BaseEnvironment):
             out.setdefault("UV_PYTHON_INSTALL_DIR", str(home / ".local" / "share" / "uv" / "python"))
         out["HOME"] = str(self.path_map.root / "home")
         out["TMPDIR"] = self.path_map.to_host("/tmp")
-        out.update(self._secret_env)
         out.update(GIT_IDENTITY_ENV)
         out.update(bench_env(workdir=self.path_map.to_host(self.task_env_config.workdir or "/tmp"),
                              logs_dir=self.path_map.to_host(LOGS_DIR),
                              lib_dir=self.path_map.to_host(LIB_DIR),
-                             image="local"))   # outils de l'hote, pas l'image declaree
+                             # outils de l'hote, pas l'image declaree ; verifier seulement
+                             image=None if self.role == ROLE_AGENT else "local"))
         for k, v in (self._merge_env(env) or {}).items():
             out[k] = self.path_map.rewrite(v)
         return out

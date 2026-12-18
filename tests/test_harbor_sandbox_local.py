@@ -26,7 +26,7 @@ PROBE = REPO / "tests" / "resources" / "harbor_probe"
 ROOT = Path("/tmp/bench-local/sess-1")
 
 
-def _env(tmp_path: Path, *, role: str, secret_keys=(), env_dir: Path | None = None,
+def _env(tmp_path: Path, *, role: str, env_dir: Path | None = None,
          session: str = "probe__abc__env") -> LocalProcessEnvironment:
     trial = tmp_path / "trial"
     trial.mkdir(exist_ok=True)
@@ -35,7 +35,7 @@ def _env(tmp_path: Path, *, role: str, secret_keys=(), env_dir: Path | None = No
         trial_paths=TrialPaths(trial),
         task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell",
                                           env={"BENCH_SANDBOX_ROLE": role}),
-        root_dir=str(tmp_path / "roots"), secret_keys=list(secret_keys))
+        root_dir=str(tmp_path / "roots"))
 
 
 # ---------------------------------------------------------------- traduction des chemins
@@ -106,38 +106,28 @@ def test_destructive_ops_refuse_paths_outside_the_session(tmp_path):
 
 
 # ---------------------------------------------------------------- exec
-def test_exec_env_is_reduced_and_keys_go_to_the_agent_only(tmp_path, monkeypatch):
-    monkeypatch.setenv("OPENCODE_ONYXIA_API_KEY", "agent-key-value")
+def test_exec_env_is_reduced_and_keys_come_only_from_harbor(tmp_path, monkeypatch):
+    """Rien de l'hote hors liste blanche (ni la cle, ni MLflow) ; la cle n'arrive que par l'env
+    scope de Harbor (`agents[].env`, pose autour de l'agent seul) ; l'image, au verifier seul."""
+    monkeypatch.setenv("OPENCODE_ONYXIA_API_KEY", "host-key-value")
     monkeypatch.setenv("MLFLOW_TRACKING_PASSWORD", "never-in-a-cell")
-    probe = 'printf "%s|%s|%s|%s|%s" "${OPENCODE_ONYXIA_API_KEY:-}" ' \
-            '"${MLFLOW_TRACKING_PASSWORD:-}" "$HOME" "$BENCH_WORKDIR" "$PWD"'
-    for role, key in (("agent", "agent-key-value"), ("verifier", "")):
+    probe = 'printf "%s|%s|%s|%s|%s|%s" "${OPENCODE_ONYXIA_API_KEY:-}" ' \
+            '"${MLFLOW_TRACKING_PASSWORD:-}" "$HOME" "$BENCH_WORKDIR" "$PWD" "${BENCH_IMAGE:-}"'
+    for role, image in (("agent", ""), ("verifier", "local")):
         (tmp_path / role).mkdir()
-        env = _env(tmp_path / role, role=role, secret_keys=["OPENCODE_ONYXIA_API_KEY"],
-                   session=f"probe__abc__{role}")
+        env = _env(tmp_path / role, role=role, session=f"probe__abc__{role}")
         asyncio.run(env.start(force_build=False))
         try:
-            res = asyncio.run(env.exec(probe))
-            got_key, mlflow, home, workdir, pwd = res.stdout.split("|")
+            got_key, mlflow, home, workdir, pwd, got_image = asyncio.run(
+                env.exec(probe)).stdout.split("|")
             root = env.path_map.root
-            assert (got_key, mlflow) == (key, "")
+            assert (got_key, mlflow, got_image) == ("", "", image)
             assert home == f"{root}/home" and workdir == pwd == f"{root}/tmp/bench-cell"
+            with env.scoped_exec_env({"OPENCODE_ONYXIA_API_KEY": "agent-key-value"}):
+                scoped = asyncio.run(env.exec(probe)).stdout.split("|")
+            assert scoped[0] == "agent-key-value"
         finally:
             asyncio.run(env.stop(delete=True))
-
-
-def test_disallowed_secret_key_is_refused_by_name_only(tmp_path, monkeypatch):
-    monkeypatch.setenv("MLFLOW_TRACKING_PASSWORD", "never-in-a-cell")
-    env = _env(tmp_path, role="agent", secret_keys=["MLFLOW_TRACKING_PASSWORD"])
-    with pytest.raises(ValueError) as e:
-        asyncio.run(env.start(force_build=False))
-    assert "MLFLOW_TRACKING_PASSWORD" in str(e.value) and "never-in-a-cell" not in str(e.value)
-    with pytest.raises(SystemExit) as e:
-        LocalProcessEnvironment.preflight({"secret_keys": ["MLFLOW_TRACKING_PASSWORD"]})
-    assert "never-in-a-cell" not in str(e.value)
-    monkeypatch.delenv("OPENCODE_ONYXIA_API_KEY", raising=False)
-    with pytest.raises(SystemExit, match="OPENCODE_ONYXIA_API_KEY"):
-        LocalProcessEnvironment.preflight({"secret_keys": ["OPENCODE_ONYXIA_API_KEY"]})
 
 
 @pytest.mark.skipif(shutil.which("pgrep") is None, reason="pgrep absent")
@@ -175,16 +165,16 @@ def test_verifier_gets_the_bench_lib(tmp_path):
 
 # ---------------------------------------------------------------- job Harbor complet
 def test_harbor_job_end_to_end(tmp_path):
-    """`harbor run` reel : workspace initial (fixtures commitees + .env non suivi), agent oracle,
-    artefacts (.venv exclu) restaures dans un verifier separe qui a le code de notation et pas
-    la cle de l'agent."""
+    """`harbor run` reel : workspace initial (fixtures commitees + .env non suivi), agent oracle
+    qui recoit la cle (`agents[].env`), artefacts (.venv exclu) restaures dans un verifier separe
+    qui a le code de notation et pas la cle."""
     job = tmp_path / "job.yaml"
     job.write_text(json.dumps({
         "jobs_dir": str(tmp_path / "jobs"), "n_samples": 1, "n_concurrent_trials": 1,
         "environment": {"import_path": "bench.sandbox_local:LocalProcessEnvironment",
-                        "kwargs": {"root_dir": str(tmp_path / "roots"),
-                                   "secret_keys": ["OPENCODE_ONYXIA_API_KEY"]}},
-        "agents": [{"name": "oracle"}],
+                        "kwargs": {"root_dir": str(tmp_path / "roots")}},
+        "agents": [{"name": "oracle",
+                    "env": {"OPENCODE_ONYXIA_API_KEY": "${OPENCODE_ONYXIA_API_KEY}"}}],
         "datasets": [{"path": str(PROBE)}],
     }))
     env = {**os.environ, "HARBOR_TELEMETRY": "off",
@@ -202,5 +192,6 @@ def test_harbor_job_end_to_end(tmp_path):
     assert report == {"commits": 2, "untracked": "?? .env;", "venv": "absent", "lib": "yes",
                       "transcript": "yes", "key": "", "role": "verifier"}
     assert json.loads((trial / "verifier" / "reward.json").read_text()) == {"functional": 1.0}
-    assert "set" in (trial / "artifacts" / "logs" / "agent" / "bench-transcript.ndjson").read_text()
+    transcript = (trial / "artifacts" / "logs" / "agent" / "bench-transcript.ndjson").read_text()
+    assert '"key":"set"' in transcript
     assert list((tmp_path / "roots").iterdir()) == []        # racines de session supprimees

@@ -98,13 +98,15 @@ def test_rbac_covers_what_the_sandbox_calls_and_binds_the_template_sa():
     assert {"get", "list"} <= can[("", "events")] and {"get", "list"} <= can[("", "resourcequotas")]
     # absent a dessein : un admin de namespace ne peut pas accorder ce droit (escalade refusee)
     assert ("argoproj.io", "workflowtaskresults") not in can
+    # les cles de l'agent passent par l'env des exec (Harbor) : aucun Secret a creer ni a lire
+    assert ("", "secrets") not in can
     assert not any("*" in rule["verbs"] or "*" in rule["resources"] for rule in role["rules"])
 
 
 def test_cleanup_targets_only_this_campaign():
     cmd = CLEANUP["container"]["args"][0]
     assert f"{LABEL_APP}={APP_VALUE},{LABEL_CAMPAIGN}=$label" in cmd
-    assert "delete" in cmd and "jobs" in cmd
+    assert "delete jobs " in cmd and "secrets" not in cmd
     assert TEMPLATE["spec"]["onExit"] == "cleanup"
 
 

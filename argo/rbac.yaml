@@ -5,18 +5,18 @@
 # pod de workflow, au seul ServiceAccount `argo-workflows`. Un ServiceAccount a nous ne pourrait pas
 # le recevoir : Kubernetes interdit d'accorder un droit qu'on ne detient pas soi-meme ("attempting to
 # grant RBAC permissions not currently held"), et le ClusterRole `admin` ne le contient pas. On
-# ajoute donc NOTRE Role a ce ServiceAccount, ce qui est permis (il ne couvre que Jobs, Pods, Secrets...).
+# ajoute donc NOTRE Role a ce ServiceAccount, ce qui est permis (il ne couvre que Jobs et Pods).
 # Consequence : tous les workflows du namespace lances avec `argo-workflows` heritent de ces droits.
 # Les pods d'essai, eux, tournent avec le SA `default` et ne les ont pas.
 #
 # Le Role est derive de ce que le sandbox appelle reellement (bench/sandbox_k8s.py) :
 #   apply / delete / get / wait / list   Jobs, Pods          -> un Job ephemere par sandbox (agent, verifier)
 #   exec                                  pods/exec           -> pousser le workspace, lancer l'agent, le rapatrier
-#   create / get / list / delete          Secrets             -> Secret par run (identifiants de l'agent)
 #   get / list                            events, resourcequotas -> diagnostic d'un pod jamais pret
 #
-# A SAVOIR : on ne peut pas restreindre `list`/`get` des Secrets par etiquette en RBAC (les noms sont
-# dynamiques : bench-<run>-agent). Ce SA peut donc LIRE tous les Secrets du namespace.
+# Aucun droit sur les Secrets : le Secret des identifiants est monte dans le pod orchestrateur par
+# `envFrom` (resolu par le kubelet, pas par ce SA), et les cles de l'agent passent par l'env des
+# `kubectl exec` (Harbor, `agents[].env`).
 #
 # Prerequis : le service Argo Workflows lance depuis le catalogue Onyxia, dans ce namespace
 # (`kubectl get sa argo-workflows`). Si son ServiceAccount a un autre nom, remplacer `argo-workflows`
@@ -41,9 +41,6 @@ rules:
   - apiGroups: [""]
     resources: ["pods/exec"]
     verbs: ["create"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["create", "get", "list", "watch", "delete"]
   - apiGroups: [""]
     resources: ["events", "resourcequotas"]
     verbs: ["get", "list"]

@@ -3,13 +3,12 @@ soit `bench.plugins:BenchPlugin`).
 
 * Coupe-circuit : apres `max_consecutive_failures` essais d'affilee perdus SANS un seul token
   (stats.is_systematic_failure : modele mal nomme, cle refusee, limite d'usage...), la raison
-  est ecrite dans `<job>/bench-breaker.json`, le Secret de l'agent est supprime, puis le job est
-  interrompu (SIGINT, verifie en phase 0 : arret propre, essais restants `CancelledError`).
-  Harbor n'appelle PAS `on_job_end` apres une interruption (phase 5), d'ou le menage ici.
-  Reprendre ensuite avec `harbor job resume -p jobs/<job> -f CancelledError ... --plugin ...`
-  une fois la cause reglee : la reprise recree le Secret et ingere le job a la fin.
-* Fin de job normale : suppression du Secret de l'agent cree par le sandbox onyxia-k8s
-  (`secret_keys`) ; si `ingest_dir` est donne, `bench ingest` vers `<ingest_dir>/<job>/`.
+  est ecrite dans `<job>/bench-breaker.json`, puis le job est interrompu (SIGINT, verifie en
+  phase 0 : arret propre, essais restants `CancelledError`). Harbor n'appelle PAS `on_job_end`
+  apres une interruption (phase 5). Reprendre ensuite avec
+  `harbor job resume -p jobs/<job> -f CancelledError ... --plugin bench` une fois la cause
+  reglee : la reprise ingere le job a la fin.
+* Fin de job normale : si `ingest_dir` est donne, `bench ingest` vers `<ingest_dir>/<job>/`.
 """
 from __future__ import annotations
 
@@ -67,14 +66,11 @@ class BenchPlugin(BaseJobPlugin):
             json.dumps(reason, indent=2, ensure_ascii=False), encoding="utf-8")
         print(f"[bench] coupe-circuit : {reason['reason']} ({outcome['exception_type']} : "
               f"{outcome['message']}) -> arret du job")
-        # les pods deja lances gardent leur environnement ; aucun nouveau apres l'interruption
-        self._delete_agent_secret()
         os.kill(os.getpid(), signal.SIGINT)
 
     async def on_job_end(self, job_result: Any) -> None:
         if self._job is None:
             return
-        self._delete_agent_secret()
         if self.ingest_dir is not None:
             job_dir = Path(self._job.job_dir)
             tasks_dir = next((d.path for d in self._job.config.datasets if d.path), None)
@@ -84,19 +80,3 @@ class BenchPlugin(BaseJobPlugin):
             summary = ingest(job_dir, Path(tasks_dir), self.ingest_dir / job_dir.name)
             print(f"[bench] ingestion : {summary['n_valid']}/{summary['n_cells']} essais valides "
                   f"-> {self.ingest_dir / job_dir.name}")
-
-    def _delete_agent_secret(self) -> None:
-        env = self._job.config.environment
-        if not (env.import_path or "").endswith(":OnyxiaK8sEnvironment"):
-            return
-        from bench.sandbox_k8s import (
-            OnyxiaK8sOptions,
-            delete_secret,
-            detect_namespace,
-            resolve_secret_name,
-        )
-        opts = OnyxiaK8sOptions(**(env.kwargs or {}))
-        name, namespace = resolve_secret_name(opts), detect_namespace(opts.namespace)
-        if opts.secret_keys and name and namespace:
-            delete_secret(namespace, name)
-            print(f"[bench] Secret {name} supprime")

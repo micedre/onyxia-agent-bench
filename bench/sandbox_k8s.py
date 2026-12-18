@@ -8,12 +8,11 @@ dependance `kubernetes`).
 
 Deux roles (bench/core/common.py) :
 
-* agent : le Secret du run (cles de l'agent) est monte via `envFrom`, et le workspace initial
-  (fixtures commitees + fichiers non suivis, bench/workspace.py) est pousse dans `workdir`. Avec
-  `secret_keys`, le sandbox cree lui-meme ce Secret au premier demarrage, a partir de
-  l'environnement du processus Harbor (noms dans la config du job, valeurs jamais ecrites
-  ailleurs que dans le Secret) ; il est supprime en fin de job (BenchPlugin, phase 5) ;
-* verifier : ni Secret ni workspace initial - Harbor y restaure les artefacts collectes ; le
+* agent : le workspace initial (fixtures commitees + fichiers non suivis, bench/workspace.py) est
+  pousse dans `workdir`. Les cles de l'agent ne passent PAS par le pod : Harbor les resout sur
+  l'hote (`agents[].env` du job) et les ajoute a l'env de chaque exec de l'agent (`_merge_env`),
+  qui part dans le script sur stdin - ni Secret Kubernetes, ni manifeste, ni argv ;
+* verifier : ni cle ni workspace initial - Harbor y restaure les artefacts collectes ; le
   sandbox y depose le code de notation dans /opt/bench-lib (bench/core/benchlib.py).
 
 Points d'attention (cf. docs/harbor-rewrite-plan.md) :
@@ -31,7 +30,6 @@ import asyncio
 import hashlib
 import io
 import json
-import os
 import re
 import secrets
 import shlex
@@ -39,7 +37,6 @@ import shutil
 import subprocess
 import tarfile
 import tempfile
-import threading
 import time
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -63,7 +60,6 @@ from bench.core.common import (
     ROLE_ENV,  # noqa: F401  (reexporte : tests)
     bench_env,
     detect_role,
-    secret_data_from_env,
 )
 from bench.workspace import build_initial_workspace
 
@@ -103,11 +99,6 @@ LABEL_CAMPAIGN = "bench/campaign"
 # Dossiers que Harbor (ou nos scripts) ecrit hors du workspace : emptyDir monte a cet endroit.
 EMPTYDIR_MOUNTS = (LOGS_DIR, "/tests", "/solution", LIB_DIR)
 
-# Secrets deja crees par ce processus : (namespace, nom). Un seul `kubectl apply` par job, quel
-# que soit le nombre de trials concurrents (verrou de thread : independant de la boucle asyncio).
-_SECRETS_READY: set[tuple[str, str]] = set()
-_SECRETS_LOCK = threading.Lock()
-
 _SA_NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
 
 
@@ -116,15 +107,6 @@ class OnyxiaK8sOptions(EnvironmentOptions):
 
     namespace: str | None = Field(
         default=None, description="Namespace k8s (defaut : celui du compte de service).")
-    secret_name: str | None = Field(
-        default=None,
-        description="Secret monte via envFrom sur les pods AGENT uniquement (cles de l'agent). "
-                    "Defaut avec secret_keys : bench-<run_id>-agent.")
-    secret_keys: list[str] = Field(
-        default_factory=list,
-        description="Noms des variables (de l'environnement du processus Harbor) a mettre dans "
-                    "le Secret, cree au premier demarrage. Limitees a "
-                    "common.ALLOWED_SECRET_KEYS.")
     run_id: str = Field(default="harbor", description="Valeur du label bench/run-id.")
     campaign: str | None = Field(default=None,
                                  description="Valeur du label bench/campaign (defaut : run_id).")
@@ -182,21 +164,6 @@ def kubectl_delete(kind: str, name: str, namespace: str, *, timeout: float = 30)
                        capture_output=True, timeout=timeout + 15, check=False)
     except subprocess.TimeoutExpired:
         pass  # le TTL/activeDeadline cote cluster prend le relais
-
-
-def build_secret_manifest(*, name: str, namespace: str, run_id: str,
-                          string_data: dict[str, str]) -> dict:
-    """Secret Opaque `string_data` (cle -> valeur), monte via `envFrom` sur les pods agent."""
-    return {
-        "apiVersion": "v1",
-        "kind": "Secret",
-        "metadata": {
-            "name": name, "namespace": namespace,
-            "labels": {LABEL_APP: APP_VALUE, LABEL_RUN_ID: sanitize_label(run_id)},
-        },
-        "type": "Opaque",
-        "stringData": dict(string_data),
-    }
 
 
 def _pod_names(job_name: str, namespace: str) -> list[str]:
@@ -283,39 +250,6 @@ def sweep_run_jobs(namespace: str, run_id: str, *, timeout_sec: int = 90) -> Non
                    capture_output=True, text=True, timeout=timeout_sec + 15, check=False)
 
 
-def resolve_secret_name(opts: OnyxiaK8sOptions) -> str | None:
-    if opts.secret_name:
-        return opts.secret_name
-    if opts.secret_keys:
-        return f"bench-{sanitize_label(opts.run_id)}-agent"
-    return None
-
-
-def ensure_secret(namespace: str, opts: OnyxiaK8sOptions,
-                  environ: dict[str, str] | None = None) -> str | None:
-    """Cree (une fois par processus) le Secret des cles de l'agent ; manifeste par stdin."""
-    name = resolve_secret_name(opts)
-    if not name or not opts.secret_keys:
-        return name
-    with _SECRETS_LOCK:
-        if (namespace, name) in _SECRETS_READY:
-            return name
-        data = secret_data_from_env(opts.secret_keys, os.environ if environ is None else environ)
-        manifest = build_secret_manifest(name=name, namespace=namespace, run_id=opts.run_id,
-                                             string_data=data)
-        manifest["metadata"]["labels"][LABEL_CAMPAIGN] = campaign_label(opts)
-        kubectl_apply(manifest)
-        _SECRETS_READY.add((namespace, name))
-    return name
-
-
-def delete_secret(namespace: str, name: str) -> None:
-    """Fin de job (BenchPlugin) : supprime le Secret cree par `ensure_secret`."""
-    with _SECRETS_LOCK:
-        kubectl_delete("secret", name, namespace, timeout=30)
-        _SECRETS_READY.discard((namespace, name))
-
-
 def k8s_job_name(session_id: str) -> str:
     """Nom DNS-1123 (<= 52 car., le controleur Job suffixe le nom du pod) et stable pour une
     session donnee ; le hash evite les collisions apres troncature."""
@@ -369,7 +303,6 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         self._job_name = k8s_job_name(self.session_id)
         self._pod_name: str | None = None
         self.role = detect_role(self.task_env_config.env, self.session_id)
-        self._secret_name = resolve_secret_name(opts)
 
     # ------------------------------------------------------------------ Harbor metadata
     @staticmethod
@@ -395,8 +328,9 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
 
     @classmethod
     def preflight(cls, kwargs: dict[str, Any] | None = None) -> None:
-        """Avant la mise en file des trials : kubectl, namespace, droits, cles presentes (noms
-        seulement), puis menage des Jobs laisses par une execution interrompue de CE run."""
+        """Avant la mise en file des trials : kubectl, namespace, droits, puis menage des Jobs
+        laisses par une execution interrompue de CE run. (Les cles de l'agent sont resolues par
+        Harbor au lancement du job : une variable absente l'arrete avant tout pod.)"""
         super().preflight(kwargs)
         if not shutil.which("kubectl"):
             raise SystemExit("kubectl introuvable dans le PATH")
@@ -408,12 +342,6 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         # se demande par --subresource (constate en phase 6 avec le compte de service d'Argo,
         # qui n'a pas le droit de creer des pods ; le test sous un compte d'admin passait).
         rights = [("create", "jobs", None), ("delete", "jobs", None), ("create", "pods", "exec")]
-        if opts.secret_keys:
-            rights += [("create", "secrets", None), ("delete", "secrets", None)]
-            try:
-                secret_data_from_env(opts.secret_keys, os.environ)
-            except ValueError as e:
-                raise SystemExit(f"Secret de l'agent : {e}") from e
         for verb, res, sub in rights:
             argv = ["kubectl", "auth", "can-i", verb, res, "-n", ns]
             if sub:
@@ -447,8 +375,6 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
             "volumeMounts": [{"name": self._volume_name(p), "mountPath": p}
                              for p in EMPTYDIR_MOUNTS],
         }
-        if self.role == ROLE_AGENT and self._secret_name:
-            container["envFrom"] = [{"secretRef": {"name": self._secret_name}}]
         return {
             "apiVersion": "batch/v1",
             "kind": "Job",
@@ -501,11 +427,6 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
                                 "(activeDeadlineSeconds/TTL prennent le relais)")
 
     async def start(self, force_build: bool) -> None:
-        if self.role == ROLE_AGENT and self._opts.secret_keys:
-            try:
-                await asyncio.to_thread(ensure_secret, self._namespace, self._opts)
-            except (RuntimeError, ValueError) as e:
-                raise EnvironmentStartTimeoutError(f"Secret de l'agent : {e}") from e
         await self._delete_job(timeout_sec=60)
         try:
             await asyncio.to_thread(kubectl_apply, self._manifest())
@@ -621,8 +542,9 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         user: str | int | None = None,
     ) -> ExecResult:
         # `user` ignore : pod mono-utilisateur (uid de l'image), cf. docstring du module.
-        merged_env = {**bench_env(workdir=self.task_env_config.workdir or "/",
-                                  image=self.image),
+        # Les cles de l'agent arrivent ici (env scope de Harbor, cf. _merge_env), jamais ailleurs.
+        image = self.image if self.role != ROLE_AGENT else None
+        merged_env = {**bench_env(workdir=self.task_env_config.workdir or "/", image=image),
                       **(self._merge_env(env) or {})}
         script = build_exec_script(command, env=merged_env,
                                    cwd=cwd or self.task_env_config.workdir)
