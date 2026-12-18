@@ -103,7 +103,7 @@ Progress template:
 - [ ] Phase 4 — verifier pod
 - [ ] Phase 5 — running, reporting, Argo
 - [ ] Phase 6 — C0 parity, re-baseline, README
-- [ ] Phase 7 — delete old plumbing (tag legacy-harness-v0 first)
+- [ ] Phase 7 — simplification (deletes the old plumbing; tag legacy-harness-v0 first), see `docs/harbor-simplification-plan.md`
 ### Notes
 (decisions, spike findings, deviations from the plan, with dates)
 ```
@@ -180,6 +180,9 @@ Layer placement checks:
 - **Rewrite the README** in French, like today.
 
 ### Phase 7 — Delete the old plumbing
+> Superseded on 2026-12-18 by `docs/harbor-simplification-plan.md` (wider scope: also flattens the package, lightens
+> tasks and hands more to Harbor). Follow that file and its Progress section; the bullets below are kept for history.
+
 - Tag `legacy-harness-v0` first.
 - Remove `runner.py` (run loop, cells, regrade), the drivers and `MockOpenCodeDriver` (replaced by `nop` and, gradually, `solution/solve.sh` oracles built from the grader tests' reference solutions), `k8s.py`, `configs.py`, `agents.py`, `mlflow_logging.py`, `--isolation process`, and the harness tests.
 
@@ -208,7 +211,7 @@ Layer placement checks:
 - [x] Phase 4 — verifier pod (2026-12-16; see Notes)
 - [x] Phase 5 — running, reporting, Argo (2026-12-16; see Notes — Argo template not yet applied/run)
 - [ ] Phase 6 — C0 parity, re-baseline, README
-- [ ] Phase 7 — delete old plumbing (tag legacy-harness-v0 first)
+- [ ] Phase 7 — simplification (deletes the old plumbing; tag legacy-harness-v0 first), see `docs/harbor-simplification-plan.md`
 
 ### Notes
 (decisions, spike findings, deviations from the plan, with dates)
