@@ -2,11 +2,6 @@
 # avec un grader minimal (tests/grade.py) ; resolue par l'agent `oracle` ou par un agent du banc
 # contre le faux modele (tests/fake_llm.py). Voir tests/test_harbor_grade_main.py.
 schema_version = "1.4"
-artifacts = [
-  { source = "/tmp/bench-cell", exclude = [".venv", "node_modules", "__pycache__", ".cache"] },
-  "/logs/agent/bench-transcript.ndjson",
-  "/logs/agent/bench-agent.json",
-]
 [task]
 name = "onyxia-agent-bench/graded"
 [agent]
@@ -14,10 +9,6 @@ timeout_sec = 60.0
 [environment]
 docker_image = "ignored/locally:tag"
 workdir = "/tmp/bench-cell"
-env = { BENCH_SANDBOX_ROLE = "agent" }
 [verifier]
 timeout_sec = 60.0
 environment_mode = "separate"
-[verifier.environment]
-workdir = "/tmp/bench-cell"
-env = { BENCH_SANDBOX_ROLE = "verifier" }

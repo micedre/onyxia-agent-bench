@@ -166,12 +166,8 @@ def test_t04_and_t05_probe_gitignore(make_ws):
 
 
 def _task_module(task_id):
-    import importlib.util
-    path = REPO / "tasks" / task_id / "tests" / "grade.py"
-    spec = importlib.util.spec_from_file_location(f"t_{task_id}", path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    from bench.core.registry import load_grader_module
+    return load_grader_module(REPO / "tasks" / task_id / "tests", f"t_{task_id}")
 
 
 def test_t01_top10_detected_despite_code_commune_column(tmp_path):

@@ -58,7 +58,6 @@ from bench.core.common import (
     LOG_SUBDIRS,
     LOGS_DIR,
     ROLE_AGENT,
-    ROLE_ENV,  # noqa: F401  (reexporte : tests)
     bench_env,
     detect_role,
 )
@@ -331,7 +330,7 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
             raise ValueError("namespace k8s introuvable : passer --ek namespace=<ns>")
         self._job_name = k8s_job_name(self.session_id)
         self._pod_name: str | None = None
-        self.role = detect_role(self.task_env_config.env, self.session_id)
+        self.role = detect_role(self.session_id)
 
     # ------------------------------------------------------------------ Harbor metadata
     @staticmethod
@@ -599,7 +598,8 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         # `user` ignore : pod mono-utilisateur (uid de l'image), cf. docstring du module.
         # Les cles de l'agent arrivent ici (env scope de Harbor, cf. _merge_env), jamais ailleurs.
         image = self.image if self.role != ROLE_AGENT else None
-        merged_env = {**bench_env(workdir=self.task_env_config.workdir or "/", image=image),
+        merged_env = {**bench_env(role=self.role, workdir=self.task_env_config.workdir or "/",
+                                  image=image),
                       **(self._merge_env(env) or {})}
         script = build_exec_script(command, env=merged_env,
                                    cwd=cwd or self.task_env_config.workdir)

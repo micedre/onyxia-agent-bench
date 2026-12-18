@@ -18,6 +18,7 @@ from bench.core.common import AGENT_META, AGENT_TRANSCRIPT, GRADE_REPORT, REWARD
 from bench.core.registry import discover_tasks
 from bench.core.schema import QUALITY_AXES, combined_score
 from bench.core.transcripts import parse_output
+from bench.jobgen import JOB_ARTIFACTS
 from bench.workspace import build_initial_workspace
 
 REPO = Path(__file__).resolve().parent.parent
@@ -150,7 +151,8 @@ def test_harbor_job_grades_through_test_sh(tmp_path):
         "jobs_dir": str(tmp_path / "jobs"), "n_samples": 1, "n_concurrent_trials": 1,
         "environment": {"import_path": "bench.sandbox_local:LocalProcessEnvironment",
                         "kwargs": {"root_dir": str(tmp_path / "roots")}},
-        "agents": [{"name": "oracle"}], "datasets": [{"path": str(GRADED)}]}))
+        "agents": [{"name": "oracle"}], "datasets": [{"path": str(GRADED)}],
+        "artifacts": JOB_ARTIFACTS}))
     env = {**os.environ, "HARBOR_TELEMETRY": "off"}
     r = subprocess.run([str(Path(sys.executable).parent / "harbor"), "run", "-c", str(job),
                         "--job-name", "graded", "-y"], cwd=REPO, env=env,

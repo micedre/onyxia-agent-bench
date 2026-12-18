@@ -279,7 +279,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - [x] Step 3 — installable package, plugin by name (2026-12-18)
 - [x] Step 4 — agent keys through Harbor (no k8s Secret, no `redact.py`) (2026-12-18)
 - [x] Step 5 — Harbor-native resources with a request floor (2026-12-18)
-- [ ] Step 6 — minimal tasks (job artifacts, no role markers, no `.harborignore`, `bench task new|sync`)
+- [x] Step 6 — minimal tasks (job artifacts, no role markers, no `.harborignore`, `bench task new|sync`) (2026-12-18)
 - [ ] Step 7 — reference solutions as Harbor oracles
 - [ ] Step 8 — opencode 2.x only
 - [ ] Step 9 — preflight inside `harbor run`
@@ -351,4 +351,18 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
   `trial_cpus` / `trial_memory_mb`, empty = default.
 - Tested through `EnvironmentFactory.create_environment_from_config`, exactly as a trial does.
   No task declares `cpus` / `memory_mb` today: default pods are unchanged (500m/2Gi -> 2/8Gi).
+
+**2026-12-18, step 6.**
+- `task.toml` now holds metadata, agent timeout, image + workdir and a separate verifier.
+  Artifacts: `jobgen.JOB_ARTIFACTS` (constants in `core/common.py`). Hand-written test jobs
+  must add them too.
+- Role: `detect_role(session_id)`. `BENCH_SANDBOX_ROLE` is still exported by the sandboxes
+  (diagnostics; the probe task checks it).
+- No `.harborignore`: every grader import goes through `registry.load_grader_module`
+  (`dont_write_bytecode`), including the test helpers in test_tasks, test_outcome_tasks and
+  test_t02_outcome_grading. A full run leaves no `tasks/*/tests/__pycache__`.
+- `bench task new|sync` live in `bench/authoring.py` (template `bench/task_template/`);
+  `scripts/migrate_tasks_to_harbor.py` is deleted.
+- t01 got its `solution/solve.sh` early: test_task_format requires one wherever `solution/`
+  exists. Step 7 checks it as an oracle.
 

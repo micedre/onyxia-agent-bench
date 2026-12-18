@@ -40,6 +40,7 @@ from bench.agents import (
 )
 from bench.core.schema import Event, Transcript
 from bench.core.transcripts import parse_claude_stream, parse_output, parse_transcript
+from bench.jobgen import JOB_ARTIFACTS
 from bench.layers import load_ladder, render_opencode
 from bench.sandbox_local import LocalProcessEnvironment
 
@@ -187,8 +188,7 @@ def _run_agent(tmp_path: Path, agent, *,
     env = LocalProcessEnvironment(
         environment_dir=PROBE / "probe" / "environment", environment_name="probe",
         session_id="probe__abc__env", trial_paths=TrialPaths(trial),
-        task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell",
-                                          env={"BENCH_SANDBOX_ROLE": "agent"}),
+        task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell"),
         root_dir=str(tmp_path / "roots"))
     context = AgentContext()
 
@@ -346,8 +346,7 @@ def test_timed_out_agent_leaves_its_memory_log_in_the_pod(tmp_path, fake_opencod
     env = LocalProcessEnvironment(
         environment_dir=PROBE / "probe" / "environment", environment_name="probe",
         session_id="probe__abc__env", trial_paths=TrialPaths(trial),
-        task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell",
-                                          env={"BENCH_SANDBOX_ROLE": "agent"}),
+        task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell"),
         root_dir=str(tmp_path / "roots"))
     agent = BenchOpenCode(logs_dir=tmp_path / "logs", model_name=MODEL, bench_config="C0")
     local = tmp_path / "pod-memory.log"
@@ -422,7 +421,7 @@ def test_real_cli_c0_vs_c4(tmp_path, import_path, model, kind, keys):
             "agents": [{"import_path": import_path, "model_name": model,
                         "env": {k: f"${{{k}}}" for k in keys},
                         "kwargs": {"bench_config": c}} for c in ("C0", "C4")],
-            "datasets": [{"path": str(GRADED)}]}))
+            "datasets": [{"path": str(GRADED)}], "artifacts": JOB_ARTIFACTS}))
         env = {**os.environ, "HARBOR_TELEMETRY": "off",
                "OPENCODE_ONYXIA_BASE_URL": fake.base_url,
                "OPENCODE_ONYXIA_API_KEY": "cle-factice-opencode-0123456789",
@@ -510,7 +509,7 @@ def test_real_opencode_refusal_ends_or_continues_the_session(tmp_path):
                         "env": {k: f"${{{k}}}" for k in ("OPENCODE_ONYXIA_BASE_URL",
                                                          "OPENCODE_ONYXIA_API_KEY")},
                         "kwargs": {"bench_config": c}} for c in ("C0", "C4")],
-            "datasets": [{"path": str(GRADED)}]}))
+            "datasets": [{"path": str(GRADED)}], "artifacts": JOB_ARTIFACTS}))
         env = {**os.environ, "HARBOR_TELEMETRY": "off",
                "OPENCODE_ONYXIA_BASE_URL": fake.base_url,
                "OPENCODE_ONYXIA_API_KEY": "cle-factice-opencode-0123456789",

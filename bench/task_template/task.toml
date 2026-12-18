@@ -1,0 +1,26 @@
+schema_version = "1.4"
+
+[task]
+name = "onyxia-agent-bench/${task_id}"
+
+[metadata]
+tags = []
+# Jeu de taches (bench job --suite) : `context` si l'enonce tait la convention que les couches de
+# config fournissent (la tache mesure l'apport du contexte), `model` pour la competence du
+# modele, `candidate` tant que la tache est en pilotage.
+suite = "${suite}"
+# Budgets de l'axe efficiency (diagnostic ; n'entre pas dans `combined`) : a recalibrer a ~3x la
+# mediane de C0 apres un premier run.
+budget_tokens = 150000
+budget_s = 180
+
+[agent]
+timeout_sec = 900.0
+
+[environment]
+docker_image = "${image}"
+workdir = "/tmp/bench-cell"
+
+[verifier]
+timeout_sec = 900.0
+environment_mode = "separate"

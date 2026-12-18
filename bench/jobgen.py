@@ -8,6 +8,8 @@ ce qu'il ne faut pas oublier a la main :
   est re-essayee, notee et comptee valide) ;
 * nouvel essai seulement sur `EnvironmentStartTimeoutError` (pod jamais pret), une fois ;
 * metrique `tasks/metric.py` (moyenne par axe sur les essais valides qui le mesurent) ;
+* artefacts (`JOB_ARTIFACTS` : workspace et sortie brute de l'agent, restaures dans le verifier) :
+  declares ici une fois pour toutes plutot que dans chaque task.toml ;
 * `run_id` du sandbox = nom du job : unique par job (le menage du preflight en depend, cf.
   sandbox_k8s) ;
 * cles de l'agent en gabarits `${NOM}` (`agents[].env`) : Harbor les resout sur l'hote au
@@ -33,6 +35,7 @@ from typing import Any
 from harbor.models.job.config import JobConfig
 
 from bench.agents import BENCH_ERROR_POLICY
+from bench.core.common import AGENT_ARTIFACTS, WORKDIR, WORKSPACE_EXCLUDES
 from bench.core.schema import TaskSpec
 
 AGENT_CLASSES = {"opencode": "bench.agents:BenchOpenCode",
@@ -41,6 +44,9 @@ SANDBOXES = {"k8s": "bench.sandbox_k8s:OnyxiaK8sEnvironment",
              "local": "bench.sandbox_local:LocalProcessEnvironment"}
 PLUGIN = "bench"     # entree `harbor.plugins` de pyproject.toml -> bench.plugins:BenchPlugin
 DEFAULT_OPENCODE_MODEL = "onyxia/qwen4-35b-moe"
+# `artifacts` de tout job : Harbor les ajoute a ceux de chaque tache (aucune n'en declare).
+JOB_ARTIFACTS: list[Any] = [{"source": WORKDIR, "exclude": list(WORKSPACE_EXCLUDES)},
+                            *AGENT_ARTIFACTS]
 
 
 def select_tasks(all_tasks: Mapping[str, TaskSpec], tasks: str | None,
@@ -138,6 +144,7 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
                         "env": agent_env(agent_keys(agent, effective)),
                         "kwargs": {"bench_config": c}} for c in configs],
             "datasets": [{"path": str(tasks_dir), "task_names": [t.id for t in group]}],
+            "artifacts": JOB_ARTIFACTS,
             "metrics": [{"type": "uv-script", "kwargs": {"script_path": str(metric)}}],
         }
         JobConfig.model_validate(cfg)        # erreur ici plutot qu'au lancement

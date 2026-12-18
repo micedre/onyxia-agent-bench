@@ -8,7 +8,6 @@ rester hermetique (pas de pandas cote harnais) :
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import shutil
 import subprocess
@@ -17,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from bench.core.registry import load_grader_module
+
 REPO = Path(__file__).resolve().parent.parent
 TASK = REPO / "tasks" / "t02_eda_validation"
 sys.path.insert(0, str(REPO / "scripts"))
@@ -24,10 +25,7 @@ import gen_insee_fixture as gen
 
 
 def _load_grader():
-    spec = importlib.util.spec_from_file_location("t02_grade", TASK / "tests" / "grade.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return load_grader_module(TASK / "tests", "t02_grade")
 
 
 class Ctx:

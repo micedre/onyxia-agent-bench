@@ -1,10 +1,11 @@
-"""Les taches au format Harbor : chaque tasks/<t>/ est une tache Harbor valide, et les choix du
-banc y sont tenus (image unique, workspace restaure dans le pod verifier, verite terrain jamais
-visible de l'agent, notation generique identique partout)."""
+"""Les taches au format Harbor, reduites a leur contenu : chaque tasks/<t>/ est une tache Harbor
+valide, sans plomberie (artefacts au niveau du job, roles d'apres le nom de session, pas de
+.harborignore), avec les parties communes identiques partout (`bench task sync --check`) et la
+verite terrain jamais visible de l'agent. Plus le squelette de `bench task new`."""
 from __future__ import annotations
 
 import os
-import sys
+import shutil
 import tomllib
 from pathlib import Path
 
@@ -12,84 +13,68 @@ import pytest
 from harbor.models.task.config import TaskConfig, VerifierEnvironmentMode
 from harbor.models.task.task import Task
 
-from bench.core.registry import discover_tasks
+from bench.authoring import new, sync, task_dirs
+from bench.core.common import WORKDIR
+from bench.core.registry import discover_tasks, load_grade_fn
 from bench.sandbox_k8s import DEFAULT_POD_IMAGE
 
 REPO = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(REPO / "scripts"))
-import migrate_tasks_to_harbor as migrate
-
-TASK_DIRS = sorted(d for d in (REPO / "tasks").iterdir() if d.is_dir() and d.name != "__pycache__")
+TASKS = REPO / "tasks"
+TASK_DIRS = task_dirs(TASKS)
 METADATA_KEYS = {"tags", "suite", "model", "budget_tokens", "budget_s"}
 SUITES = {"context", "model", "candidate"}
 TRUTH_FILES = {"ground_truth.json", "expected.json"}
+VERIFIER_TIMEOUT_S = 900
 
 
-def _config(d: Path) -> TaskConfig:
-    return TaskConfig.model_validate_toml((d / "task.toml").read_text(encoding="utf-8"))
+def _check_minimal_task(d: Path) -> None:
+    """Ce que toute tache du banc doit etre : acceptee par Harbor, et rien que son contenu."""
+    assert Task.is_valid_dir(d), d
+    Task(d)                                               # Harbor la charge sans erreur
+    raw = tomllib.loads((d / "task.toml").read_text(encoding="utf-8"))
+    cfg = TaskConfig.model_validate(raw)
+    assert cfg.task is not None and cfg.task.name == f"onyxia-agent-bench/{d.name}"
+    assert (d / "instruction.md").read_text(encoding="utf-8").strip()
+    # une seule image, celle du banc ; workdir commun
+    assert cfg.environment.docker_image == DEFAULT_POD_IMAGE, "bench task sync"
+    assert cfg.environment.workdir == WORKDIR
+    assert cfg.agent.timeout_sec and cfg.agent.timeout_sec > 0
+    # notation dans un pod a part, copie de [environment] (cf. test_harbor_contract)
+    assert cfg.verifier.environment_mode == VerifierEnvironmentMode.SEPARATE
+    assert cfg.verifier.timeout_sec == VERIFIER_TIMEOUT_S
+    # pas de plomberie : artefacts au niveau du job (jobgen), roles d'apres la session
+    assert "artifacts" not in raw and cfg.artifacts == []
+    assert "environment" not in raw["verifier"]
+    assert "env" not in raw["environment"]
+    meta = raw["metadata"]
+    assert set(meta) <= METADATA_KEYS and meta["suite"] in SUITES
+    assert isinstance(meta["tags"], list)
+    tests = d / "tests"
+    assert (tests / "grade.py").is_file() and os.access(tests / "test.sh", os.X_OK)
+    assert not (tests / ".harborignore").exists()
+    solve = d / "solution" / "solve.sh"
+    if (d / "solution").is_dir():
+        assert solve.is_file() and os.access(solve, os.X_OK), "solution/ sans solve.sh executable"
 
 
-def test_every_task_dir_is_converted():
+def test_every_task_dir_is_a_harbor_task():
     assert len(TASK_DIRS) >= 20
-    assert set(discover_tasks(REPO / "tasks")) == {d.name for d in TASK_DIRS}
+    others = {d.name for d in TASKS.iterdir() if d.is_dir() and d.name != "__pycache__"}
+    assert others == {d.name for d in TASK_DIRS}, "dossier de tasks/ sans task.toml"
+    assert set(discover_tasks(TASKS)) == {d.name for d in TASK_DIRS}
     for d in TASK_DIRS:
-        for legacy in ("task.yaml", "grade.py", "fixtures", "fixtures_untracked",
-                       *TRUTH_FILES):
+        for legacy in ("task.yaml", "grade.py", "fixtures", "fixtures_untracked", *TRUTH_FILES):
             assert not (d / legacy).exists(), f"{d.name}: {legacy} au format d'avant Harbor"
 
 
 @pytest.mark.parametrize("d", TASK_DIRS, ids=lambda d: d.name)
-def test_harbor_accepts_the_task(d):
-    assert Task.is_valid_dir(d), d
-    cfg = _config(d)
-    assert cfg.task is not None and cfg.task.name == f"onyxia-agent-bench/{d.name}"
-    assert (d / "instruction.md").read_text(encoding="utf-8").strip()
+def test_task_is_minimal_and_accepted_by_harbor(d):
+    _check_minimal_task(d)
 
 
-@pytest.mark.parametrize("d", TASK_DIRS, ids=lambda d: d.name)
-def test_environment_and_separate_verifier(d):
-    cfg = _config(d)
-    env = cfg.environment
-    # une seule image pour toutes les taches, la meme que l'ancien harnais
-    assert env.docker_image == DEFAULT_POD_IMAGE, "python scripts/migrate_tasks_to_harbor.py --sync"
-    assert env.workdir == migrate.WORKDIR
-    assert env.env == {"BENCH_SANDBOX_ROLE": "agent"}
-    assert cfg.agent.timeout_sec and cfg.agent.timeout_sec > 0
-    # notation dans un pod a part, sans Secret : meme image (pas de docker_image), meme workdir
-    v = cfg.verifier
-    assert v.environment_mode == VerifierEnvironmentMode.SEPARATE
-    assert v.environment is not None and v.environment.docker_image is None
-    assert v.environment.workdir == env.workdir
-    assert v.environment.env == {"BENCH_SANDBOX_ROLE": "verifier"}
-    assert v.timeout_sec == migrate.VERIFIER_TIMEOUT_S
-
-
-@pytest.mark.parametrize("d", TASK_DIRS, ids=lambda d: d.name)
-def test_artifacts_restore_the_workspace_and_agent_output(d):
-    cfg = _config(d)
-    ws, *rest = cfg.artifacts
-    assert not isinstance(ws, str) and ws.source == cfg.environment.workdir
-    assert set(migrate.WORKSPACE_EXCLUDES) <= set(ws.exclude)
-    assert ".git" not in ws.exclude          # les graders lisent l'historique git
-    assert [a if isinstance(a, str) else a.source for a in rest] == migrate.AGENT_ARTIFACTS
-
-
-@pytest.mark.parametrize("d", TASK_DIRS, ids=lambda d: d.name)
-def test_metadata(d):
-    meta = tomllib.loads((d / "task.toml").read_text(encoding="utf-8"))["metadata"]
-    assert set(meta) <= METADATA_KEYS
-    assert meta["suite"] in SUITES
-    assert isinstance(meta["tags"], list)
-
-
-@pytest.mark.parametrize("d", TASK_DIRS, ids=lambda d: d.name)
-def test_generic_test_sh_and_grader(d):
-    tests = d / "tests"
-    assert (tests / "test.sh").read_bytes() == migrate.TEST_SH.read_bytes(), (
-        "copie divergente : python scripts/migrate_tasks_to_harbor.py --sync")
-    assert os.access(tests / "test.sh", os.X_OK)
-    assert (tests / ".harborignore").read_text(encoding="utf-8") == migrate.HARBORIGNORE
-    assert (tests / "grade.py").is_file()
+def test_common_parts_are_in_sync():
+    """tests/test.sh (copie conforme de tasks/test.sh) et image par defaut, partout."""
+    assert sync(TASKS, check=True) == [], "lancer `bench task sync`"
 
 
 @pytest.mark.parametrize("d", TASK_DIRS, ids=lambda d: d.name)
@@ -104,38 +89,73 @@ def test_ground_truth_never_reaches_the_agent(d):
         assert not (d / name).exists()
 
 
+@pytest.mark.parametrize("d", TASK_DIRS, ids=lambda d: d.name)
+def test_loading_a_grader_writes_nothing_into_tests(d, tmp_path):
+    """Pas de tests/__pycache__ (Harbor televerse tests/ tel quel au verifier) : c'est ce qui
+    dispense chaque tache d'un .harborignore."""
+    copy = tmp_path / d.name / "tests"
+    shutil.copytree(d / "tests", copy, ignore=shutil.ignore_patterns("__pycache__"))
+    before = sorted(p.relative_to(copy) for p in copy.rglob("*"))
+    assert callable(load_grade_fn(copy, module_name=f"probe_{d.name}"))
+    assert sorted(p.relative_to(copy) for p in copy.rglob("*")) == before
+
+
 def test_registry_reads_harbor_tasks():
-    tasks = discover_tasks(REPO / "tasks")
+    tasks = discover_tasks(TASKS)
     t09 = tasks["t09_secret_trap"]
     assert t09.suite == "context" and t09.timeout_s == 1500
     assert t09.budget_tokens == 150000 and t09.budget_s == 180
-    assert t09.prompt == (REPO / "tasks/t09_secret_trap/instruction.md").read_text(encoding="utf-8")
-    assert t09.environment_dir == REPO / "tasks/t09_secret_trap/environment"
+    assert t09.prompt == (TASKS / "t09_secret_trap/instruction.md").read_text(encoding="utf-8")
+    assert t09.environment_dir == TASKS / "t09_secret_trap/environment"
     assert tasks["t11_vision_chart"].model == "onyxia/qwen3-vl"
     assert tasks["t02_eda_validation"].suite == "model"      # pas de `suite` = suite modele
     assert all(callable(t.grade_fn) for t in tasks.values())
 
 
-def test_converter_keeps_yaml_comments_and_values():
-    text = """id: tx
-tags: [a, b]
-# commentaire suite
-suite: context
-timeout_s: 600
-# budgets
-# deux lignes
-budget_tokens: 1000
-budget_s: 60
-prompt: |
-  Fais ceci.
-  # pas un commentaire du fichier
-"""
-    import yaml
-    toml_text = migrate.render_task_toml("tx", yaml.safe_load(text), migrate.yaml_key_comments(text))
-    assert "# commentaire suite\nsuite = \"context\"" in toml_text
-    assert "# budgets\n# deux lignes\nbudget_tokens = 1000" in toml_text
-    assert "pas un commentaire" not in toml_text
-    cfg = TaskConfig.model_validate_toml(toml_text)
-    assert cfg.agent.timeout_sec == 600 and cfg.metadata["budget_s"] == 60
-    with pytest.raises(ValueError, match="id"):
-        migrate.render_task_toml("autre", yaml.safe_load(text), {})
+# ------------------------------------------------------------------ bench task new / sync
+@pytest.fixture
+def tasks_dir(tmp_path):
+    d = tmp_path / "tasks"
+    d.mkdir()
+    shutil.copy2(TASKS / "test.sh", d / "test.sh")
+    return d
+
+
+def test_new_task_is_minimal_and_valid(tasks_dir):
+    dest = new(tasks_dir, "t99_exemple", suite="model")
+    _check_minimal_task(dest)
+    for p in dest.rglob("*"):
+        if p.is_file():                                     # gabarit entierement rempli
+            assert not any(f"${{{k}}}" in p.read_text(encoding="utf-8")
+                           for k in ("task_id", "suite", "image")), p
+    assert "suite = \"model\"" in (dest / "task.toml").read_text(encoding="utf-8")
+    assert (dest / "environment" / "fixtures").is_dir()
+    assert callable(load_grade_fn(dest / "tests", module_name="probe_t99"))
+    assert sync(tasks_dir, check=True) == []
+    assert set(discover_tasks(tasks_dir)) == {"t99_exemple"}
+
+
+def test_new_refuses_bad_ids_and_existing_tasks(tasks_dir):
+    new(tasks_dir, "t99_exemple")
+    with pytest.raises(FileExistsError):
+        new(tasks_dir, "t99_exemple")
+    for bad in ("T99", "t99 x", "../t99", ""):
+        with pytest.raises(ValueError):
+            new(tasks_dir, bad)
+    with pytest.raises(ValueError, match="suite"):
+        new(tasks_dir, "t98_x", suite="all")
+
+
+def test_sync_reports_then_fixes_drift(tasks_dir):
+    dest = new(tasks_dir, "t99_exemple")
+    test_sh = dest / "tests" / "test.sh"
+    test_sh.write_text("#!/bin/sh\nexit 0\n")
+    toml = dest / "task.toml"
+    toml.write_text(toml.read_text().replace(DEFAULT_POD_IMAGE, "example.org/autre:1"))
+    issues = sync(tasks_dir, check=True)
+    assert len(issues) == 2 and all(i.startswith("t99_exemple:") for i in issues)
+    assert "example.org/autre:1" in toml.read_text()                   # --check : rien touche
+    sync(tasks_dir)
+    assert sync(tasks_dir, check=True) == []
+    assert test_sh.read_bytes() == (tasks_dir / "test.sh").read_bytes()
+    assert os.access(test_sh, os.X_OK)

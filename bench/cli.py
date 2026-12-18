@@ -2,10 +2,12 @@
 
     bench list                                    # taches et barreaux
     bench job --agent opencode --configs C0,C4    # config d'un job Harbor (une campagne)
-    HARBOR_TELEMETRY=off harbor run -c job-configs/<job>.yaml --plugin ...   # cf. la sortie de bench job
+    HARBOR_TELEMETRY=off harbor run -c job-configs/<job>.yaml --plugin bench   # cf. bench job
     bench ingest jobs/<job>                       # job Harbor -> runs/<job>/{summary.json,report.md}
     bench compare runs/a runs/b                   # runs (agent x modele) cote a cote
     bench preflight --agent claude --model claude-opus-5-5
+    bench task new t29_ma_tache --suite candidate # squelette de tache (bench/task_template/)
+    bench task sync [--check]                     # test.sh et image communs a toutes les taches
 
 Imports de Harbor a l'interieur des commandes : `bench list` / `compare` n'en dependent pas.
 """
@@ -162,6 +164,26 @@ def cmd_preflight(args) -> None:
     raise SystemExit(0 if res.ok else 1)
 
 
+def cmd_task_new(args) -> None:
+    from bench.authoring import new
+    try:
+        dest = new(Path(args.tasks_dir), args.task_id, suite=args.suite)
+    except (ValueError, FileExistsError) as e:
+        raise SystemExit(str(e)) from e
+    print(f"{dest} cree : consigne (instruction.md), fixtures (environment/), grader et verite "
+          "terrain (tests/), solution de reference (solution/solve.sh).")
+
+
+def cmd_task_sync(args) -> None:
+    from bench.authoring import sync
+    issues = sync(Path(args.tasks_dir), check=args.check)
+    for line in issues:
+        print(f"  {line}")
+    if args.check and issues:
+        raise SystemExit(f"{len(issues)} ecart(s) : lancer `bench task sync`")
+    print(f"{len(issues)} {'ecart(s)' if args.check else 'correction(s)'}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="bench", description="Benchmark opencode-onyxia sur Harbor")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -229,6 +251,18 @@ def build_parser() -> argparse.ArgumentParser:
     pp.add_argument("--api-key-env", default="OPENCODE_ONYXIA_API_KEY",
                     help="variable contenant la cle de l'endpoint --base-url")
     pp.set_defaults(func=cmd_preflight)
+
+    pt = sub.add_parser("task", help="ecrire les taches : squelette, parties communes")
+    tsub = pt.add_subparsers(dest="task_cmd", required=True)
+    tn = tsub.add_parser("new", help="creer une tache depuis bench/task_template/")
+    tn.add_argument("task_id", help="ex. t29_ma_tache")
+    tn.add_argument("--suite", default="candidate", choices=SUITES[:-1])
+    tn.add_argument("--tasks-dir", default=str(TASKS_DIR))
+    tn.set_defaults(func=cmd_task_new)
+    ts = tsub.add_parser("sync", help="recopier tasks/test.sh et l'image par defaut partout")
+    ts.add_argument("--check", action="store_true", help="signaler sans modifier (CI)")
+    ts.add_argument("--tasks-dir", default=str(TASKS_DIR))
+    ts.set_defaults(func=cmd_task_sync)
     return p
 
 

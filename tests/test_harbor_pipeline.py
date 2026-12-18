@@ -97,6 +97,12 @@ def test_job_config_is_complete():
         assert a["env"] == {"OPENCODE_ONYXIA_BASE_URL": "${OPENCODE_ONYXIA_BASE_URL}",
                             "OPENCODE_ONYXIA_API_KEY": "${OPENCODE_ONYXIA_API_KEY}"}
     assert "secret_keys" not in main["environment"]["kwargs"]
+    # artefacts au niveau du job (aucune tache n'en declare) : workspace avec son historique git
+    # (les graders le lisent), sans ce qui est reconstructible, et sortie brute de l'agent
+    ws, *agent_out = main["artifacts"]
+    assert ws["source"] == "/tmp/bench-cell" and ".git" not in ws["exclude"]
+    assert {".venv", "node_modules", "__pycache__"} <= set(ws["exclude"])
+    assert agent_out == ["/logs/agent/bench-transcript.ndjson", "/logs/agent/bench-agent.json"]
     with pytest.raises(ValueError) as e:
         agent_env(["OPENCODE_ONYXIA_API_KEY", "MLFLOW_TRACKING_PASSWORD"])
     assert "MLFLOW_TRACKING_PASSWORD" in str(e.value)

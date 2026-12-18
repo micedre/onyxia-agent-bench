@@ -19,6 +19,7 @@ from harbor.models.trial.paths import EnvironmentPaths, TrialPaths
 from harbor.utils.scripts import build_execution_command, quote_shell_arg
 
 from bench.core import benchlib
+from bench.jobgen import JOB_ARTIFACTS
 from bench.sandbox_local import LocalProcessEnvironment, PathMap
 
 REPO = Path(__file__).resolve().parent.parent
@@ -26,16 +27,19 @@ PROBE = REPO / "tests" / "resources" / "harbor_probe"
 ROOT = Path("/tmp/bench-local/sess-1")
 
 
-def _env(tmp_path: Path, *, role: str, env_dir: Path | None = None,
-         session: str = "probe__abc__env") -> LocalProcessEnvironment:
+SESSIONS = {"agent": "probe__abc__env", "verifier": "probe__abc__verifier__x"}   # noms de Harbor
+
+
+def _env(tmp_path: Path, *, role: str, env_dir: Path | None = None) -> LocalProcessEnvironment:
     trial = tmp_path / "trial"
     trial.mkdir(exist_ok=True)
-    return LocalProcessEnvironment(
-        environment_dir=env_dir or tmp_path, environment_name="probe", session_id=session,
-        trial_paths=TrialPaths(trial),
-        task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell",
-                                          env={"BENCH_SANDBOX_ROLE": role}),
+    env = LocalProcessEnvironment(
+        environment_dir=env_dir or tmp_path, environment_name="probe",
+        session_id=SESSIONS[role], trial_paths=TrialPaths(trial),
+        task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell"),
         root_dir=str(tmp_path / "roots"))
+    assert env.role == role
+    return env
 
 
 # ---------------------------------------------------------------- traduction des chemins
@@ -115,7 +119,7 @@ def test_exec_env_is_reduced_and_keys_come_only_from_harbor(tmp_path, monkeypatc
             '"${MLFLOW_TRACKING_PASSWORD:-}" "$HOME" "$BENCH_WORKDIR" "$PWD" "${BENCH_IMAGE:-}"'
     for role, image in (("agent", ""), ("verifier", "local")):
         (tmp_path / role).mkdir()
-        env = _env(tmp_path / role, role=role, session=f"probe__abc__{role}")
+        env = _env(tmp_path / role, role=role)
         asyncio.run(env.start(force_build=False))
         try:
             got_key, mlflow, home, workdir, pwd, got_image = asyncio.run(
@@ -151,7 +155,7 @@ def test_timeout_kills_the_whole_process_group(tmp_path):
 
 
 def test_verifier_gets_the_bench_lib(tmp_path):
-    env = _env(tmp_path, role="verifier", session="probe__abc__verifier__x")
+    env = _env(tmp_path, role="verifier")
     asyncio.run(env.start(force_build=False))
     try:
         lib = env.path_map.root / "opt" / "bench-lib"
@@ -175,7 +179,7 @@ def test_harbor_job_end_to_end(tmp_path):
                         "kwargs": {"root_dir": str(tmp_path / "roots")}},
         "agents": [{"name": "oracle",
                     "env": {"OPENCODE_ONYXIA_API_KEY": "${OPENCODE_ONYXIA_API_KEY}"}}],
-        "datasets": [{"path": str(PROBE)}],
+        "datasets": [{"path": str(PROBE)}], "artifacts": JOB_ARTIFACTS,
     }))
     env = {**os.environ, "HARBOR_TELEMETRY": "off",
            "OPENCODE_ONYXIA_API_KEY": "dummy-local-value"}

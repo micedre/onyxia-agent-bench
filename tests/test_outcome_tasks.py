@@ -4,13 +4,13 @@ penalisee sur le check qui lui correspond. Les solutions utilisent pandas (prese
 l'environnement de notation, cf. README)."""
 from __future__ import annotations
 
-import importlib.util
 import itertools
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from bench.core.registry import load_grader_module
 from bench.workspace import build_initial_workspace
 
 REPO = Path(__file__).resolve().parent.parent
@@ -24,10 +24,7 @@ class Ctx:
 
 
 def grader(task: str):
-    spec = importlib.util.spec_from_file_location(f"g_{task}", TASKS / task / "tests" / "grade.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+    return load_grader_module(TASKS / task / "tests", f"g_{task}")
 
 
 _WS_SEQ = itertools.count()

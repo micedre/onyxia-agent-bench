@@ -1,7 +1,7 @@
 """Conventions communes aux sandboxes du banc (onyxia-k8s et local).
 
-Deux roles, distingues par `BENCH_SANDBOX_ROLE` dans l'env de l'environnement de la tache
-(`[environment].env` pour l'agent, `[verifier.environment].env` pour le verifier) :
+Deux roles, distingues par le nom de session que Harbor donne au sandbox (`detect_role`) - aucun
+marqueur dans les task.toml ; le role est exporte dans `$BENCH_SANDBOX_ROLE` (diagnostic) :
 
 * agent : recoit le workspace initial ; les cles de l'agent arrivent par Harbor (`agents[].env`
   du job, bench/jobgen.py), qui ne les injecte que dans les exec de l'agent ;
@@ -16,8 +16,6 @@ Chemins vus par les commandes (agents, test.sh) : toujours via `$BENCH_WORKDIR`,
 Identite git commune a tous les essais (GIT_IDENTITY_*) : voir le commentaire en bas.
 """
 from __future__ import annotations
-
-from collections.abc import Mapping
 
 ROLE_ENV = "BENCH_SANDBOX_ROLE"
 ROLE_AGENT = "agent"
@@ -42,19 +40,30 @@ REWARD = "reward.json"
 # conventionnel /logs/artifacts est note « failed », constate en phase 0).
 LOG_SUBDIRS = ("/logs/agent", "/logs/verifier", "/logs/artifacts")
 
+# Artefacts de tout job du banc (`artifacts` du job, bench/jobgen.py ; Harbor les ajoute a ceux de
+# chaque tache) : le workspace, sans ce qui est reconstructible et volumineux, et la sortie brute
+# de l'agent. Restaures dans le pod verifier a leur chemin d'origine (mode `separate`). Sans eux,
+# le verifier ne trouve pas de `.git` : pas de recompense, essai invalide.
+WORKSPACE_EXCLUDES = (".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache",
+                      ".mypy_cache", ".ipynb_checkpoints", ".cache")
+AGENT_ARTIFACTS = (f"{LOGS_DIR}/agent/{AGENT_TRANSCRIPT}", f"{LOGS_DIR}/agent/{AGENT_META}")
 
-def detect_role(task_env: Mapping[str, str] | None, session_id: str) -> str:
-    role = (task_env or {}).get(ROLE_ENV)
-    if role in (ROLE_AGENT, ROLE_VERIFIER):
-        return role
-    # Repli : Harbor nomme la session du verifier `{trial}__verifier__{cle}`.
-    return ROLE_VERIFIER if "__verifier__" in session_id else ROLE_AGENT
+
+AGENT_SESSION_SUFFIX = "__env"
 
 
-def bench_env(*, workdir: str, image: str | None = None, logs_dir: str = LOGS_DIR,
+def detect_role(session_id: str) -> str:
+    """Harbor 0.28 nomme la session de l'agent `{trial}__env` (Trial, et `harbor tasks
+    start-env`), celle du verifier separe `{trial}__verifier__{cle}` - tronquee a 63 caracteres
+    plus une empreinte, d'ou le test sur le seul suffixe de l'agent (tests/test_harbor_contract.py
+    epingle ces noms)."""
+    return ROLE_AGENT if session_id.endswith(AGENT_SESSION_SUFFIX) else ROLE_VERIFIER
+
+
+def bench_env(*, role: str, workdir: str, image: str | None = None, logs_dir: str = LOGS_DIR,
               lib_dir: str = LIB_DIR) -> dict[str, str]:
-    """Chemins conventionnels ; l'image seulement si donnee (verifier)."""
-    out = {WORKDIR_ENV: workdir, LOGS_ENV: logs_dir, LIB_ENV: lib_dir}
+    """Role et chemins conventionnels ; l'image seulement si donnee (verifier)."""
+    out = {ROLE_ENV: role, WORKDIR_ENV: workdir, LOGS_ENV: logs_dir, LIB_ENV: lib_dir}
     if image is not None:
         out[IMAGE_ENV] = image
     return out

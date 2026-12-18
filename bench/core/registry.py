@@ -11,6 +11,7 @@ docs/harbor-rewrite-plan.md) et la notation dans le pod verifier.
 from __future__ import annotations
 
 import importlib.util
+import sys
 import tomllib
 from pathlib import Path
 
@@ -22,17 +23,29 @@ TESTS_DIR = "tests"
 GRADER = "grade.py"
 
 
-def load_grade_fn(tests_dir: Path, module_name: str | None = None):
-    """Charge `grade(ctx)` depuis `tests_dir/grade.py` (verite terrain lue a cote du fichier)."""
+def load_grader_module(tests_dir: Path, module_name: str | None = None):
+    """Module `tests_dir/grade.py` (verite terrain lue a cote du fichier). Seule facon de le
+    charger, tests compris : sans tests/__pycache__, que Harbor televerserait au verifier avec
+    tests/ (il ne lit de .harborignore que dans tests/, un par tache - on s'en passe ainsi)."""
     grade_path = tests_dir / GRADER
     if not grade_path.exists():
         raise FileNotFoundError(f"{GRADER} manquant dans {tests_dir}")
     mod_name = module_name or f"bench_task_{tests_dir.parent.name}"
     spec = importlib.util.spec_from_file_location(mod_name, grade_path)
     module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    previous, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)  # type: ignore[union-attr]
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
+
+def load_grade_fn(tests_dir: Path, module_name: str | None = None):
+    """`grade(ctx)` de `tests_dir/grade.py`."""
+    module = load_grader_module(tests_dir, module_name)
     if not hasattr(module, "grade"):
-        raise AttributeError(f"{grade_path} doit exposer une fonction grade(ctx)")
+        raise AttributeError(f"{tests_dir / GRADER} doit exposer une fonction grade(ctx)")
     return module.grade
 
 

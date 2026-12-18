@@ -106,7 +106,7 @@ class LocalProcessEnvironment(BaseEnvironment):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._opts: LocalProcessOptions = self.options  # type: ignore[assignment]
-        self.role = detect_role(self.task_env_config.env, self.session_id)
+        self.role = detect_role(self.session_id)
         self._root: Path | None = None
         self._map: PathMap | None = None
         self._pgids: set[int] = set()
@@ -177,7 +177,8 @@ class LocalProcessEnvironment(BaseEnvironment):
         out["HOME"] = str(self.path_map.root / "home")
         out["TMPDIR"] = self.path_map.to_host("/tmp")
         out.update(GIT_IDENTITY_ENV)
-        out.update(bench_env(workdir=self.path_map.to_host(self.task_env_config.workdir or "/tmp"),
+        out.update(bench_env(role=self.role,
+                             workdir=self.path_map.to_host(self.task_env_config.workdir or "/tmp"),
                              logs_dir=self.path_map.to_host(LOGS_DIR),
                              lib_dir=self.path_map.to_host(LIB_DIR),
                              # outils de l'hote, pas l'image declaree ; verifier seulement

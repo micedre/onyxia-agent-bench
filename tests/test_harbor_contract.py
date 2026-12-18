@@ -82,3 +82,38 @@ def test_harbor_agent_preflight_accepts_both_agents(monkeypatch):
                         ("bench.agents:BenchClaudeCode", "claude-opus-5-5")):
         AgentFactory.run_preflight(AgentConfig(import_path=path, model_name=model,
                                                kwargs={"bench_config": "C4"}))
+
+
+def test_session_names_give_the_sandbox_role():
+    """bench.core.common.detect_role : `{trial}__env` = agent, tout le reste = verifier."""
+    from harbor.trial.trial import Trial
+
+    from bench.core.common import detect_role
+    assert 'session_id=f"{self.config.trial_name}__env"' in inspect.getsource(Trial)
+    src = inspect.getsource(Trial._separate_verifier_session_id)
+    assert 'f"{self.config.trial_name}__verifier__{key}"' in src
+    # troncature : prefixe + `__<empreinte hexadecimale>`, jamais un suffixe `__env`
+    assert 'suffix = f"__{digest}"' in src and "hexdigest()[:8]" in src
+    assert detect_role("t__abc__env") == "agent"
+    assert detect_role("t__abc__verifier__default") == "verifier"
+
+
+def test_verifier_environment_is_a_copy_of_the_task_environment():
+    """Sans [verifier.environment], le verifier separe reprend [environment] tout entier (image
+    ET workdir) : nos task.toml n'en declarent pas."""
+    from harbor.models.task.config import TaskConfig
+    from harbor.models.task.verifier_mode import resolve_effective_verifier_env_config
+    cfg = TaskConfig.model_validate_toml(
+        (Path(__file__).resolve().parent.parent / "tasks/t09_secret_trap/task.toml").read_text())
+    assert cfg.verifier.environment is None
+    v = resolve_effective_verifier_env_config(cfg, None)
+    assert v is not None and v is not cfg.environment
+    assert (v.docker_image, v.workdir) == (cfg.environment.docker_image, cfg.environment.workdir)
+
+
+def test_job_artifacts_are_added_to_every_task():
+    """`artifacts` du job (jobgen.JOB_ARTIFACTS) ajoutes a ceux de la tache, a l'essai comme a la
+    re-notation."""
+    from harbor.trial import regrade, trial
+    assert "[*self.task.config.artifacts, *self.config.artifacts]" in inspect.getsource(trial)
+    assert "[*self.task.config.artifacts, *self.config.artifacts]" in inspect.getsource(regrade)

@@ -21,17 +21,21 @@ from bench.sandbox_k8s import OnyxiaK8sEnvironment
 IMAGE = "example.org/image:tag"
 
 
-def _env(tmp_path: Path, *, role: str | None, session: str = "t__abc__env",
+SESSIONS = {"agent": "t__abc__env", "verifier": "t__abc__verifier__trial"}   # noms de Harbor
+
+
+def _env(tmp_path: Path, *, role: str, session: str | None = None,
          **options) -> OnyxiaK8sEnvironment:
+    """Sandbox d'un role : le role vient du nom de session (aucun marqueur dans la tache)."""
     trial = tmp_path / "trial"
     trial.mkdir(exist_ok=True)
-    env_vars = {sk.ROLE_ENV: role} if role else {}
-    return OnyxiaK8sEnvironment(
-        environment_dir=tmp_path, environment_name="t", session_id=session,
+    env = OnyxiaK8sEnvironment(
+        environment_dir=tmp_path, environment_name="t", session_id=session or SESSIONS[role],
         trial_paths=TrialPaths(trial),
-        task_env_config=EnvironmentConfig(docker_image=IMAGE, workdir="/tmp/bench-cell",
-                                          env=env_vars),
+        task_env_config=EnvironmentConfig(docker_image=IMAGE, workdir="/tmp/bench-cell"),
         namespace="ns", run_id="run 1", **options)
+    assert env.role == role
+    return env
 
 
 def _container(env: OnyxiaK8sEnvironment) -> dict:
@@ -59,9 +63,14 @@ def test_no_pod_mounts_a_secret(tmp_path):
         assert {e["name"] for e in c["env"]} == set(sk.GIT_IDENTITY_ENV)
 
 
-def test_role_falls_back_on_harbor_session_naming(tmp_path):
-    assert _env(tmp_path, role=None, session="t__abc__verifier__trial").role == "verifier"
-    assert _env(tmp_path, role=None, session="t__abc__env").role == "agent"
+def test_role_comes_from_harbor_session_naming():
+    """Agent : `{trial}__env` ; verifier : `{trial}__verifier__{cle}`, tronque a 63 caracteres
+    plus une empreinte au besoin (Trial._separate_verifier_session_id)."""
+    assert sk.detect_role("t13_join_cog_epci__aB3dE9x__env") == "agent"
+    assert sk.detect_role("t13_join_cog_epci__aB3dE9x__verifier__default") == "verifier"
+    truncated = ("t28_eda_model_report_tres_long_nom_de_tache__aB3dE9x__verifier__f"[:53]
+                 + "__1a2b3c4d")
+    assert sk.detect_role(truncated) == "verifier"
 
 
 def test_manifest_mounts_writable_dirs_and_terminates_fast(tmp_path):
