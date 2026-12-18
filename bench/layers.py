@@ -2,20 +2,16 @@
 
 Les couches de `configs/layers/<nom>/` restent la source unique, dans la disposition PROJET
 d'opencode-onyxia (`root/AGENTS.md`, `root/.opencode/...`, `root/prompts/...`, et
-`opencode.patch.json` fusionne dans opencode.json). Ce module les assemble, puis les rend :
-
-* dans le dossier de config GLOBAL et isole de l'agent (`render_opencode`, `render_claude`) :
-  c'est ainsi qu'opencode-onyxia est installe en vrai, et le workspace note ne contient alors
-  que les fixtures et le travail de l'agent (docs/harbor-rewrite-plan.md, decision 5) ;
+`opencode.patch.json` fusionne dans opencode.json). Ce module les assemble, puis les rend dans
+le dossier de config GLOBAL et isole de l'agent (`render_opencode`, `render_claude`) : c'est
+ainsi qu'opencode-onyxia est installe en vrai, et le workspace note ne contient alors que les
+fixtures et le travail de l'agent (docs/harbor-rewrite-plan.md, decision 5) :
 
       opencode (XDG_CONFIG_HOME/opencode/)   Claude Code (CLAUDE_CONFIG_DIR/)
         opencode.json                          CLAUDE.md      (AGENTS.md + prompt de `build`)
         AGENTS.md                              skills/<s>/    (meme format SKILL.md)
         skills/<s>/, command/<c>.md            agents/<a>.md  (sous-agents, prompts inlines)
         prompts/                               settings.json  (permissions)
-
-* dans le workspace (disposition projet) pour l'ancien harnais : `configs.materialize` et
-  `agents.materialize_claude` (supprimes en phase 7), qui reutilisent les memes fonctions.
 
 Verifie en phase 0 sur l'image des cellules : opencode resout `{file:./prompts/...}` par rapport
 a l'opencode.json global et charge AGENTS.md, skills/ et command/ globaux ; Claude Code charge

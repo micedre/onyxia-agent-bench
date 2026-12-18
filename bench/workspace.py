@@ -1,6 +1,6 @@
 """Workspace initial d'une cellule, au format de tache Harbor.
 
-Meme logique que `runner._init_workspace` (qu'elle remplacera), sur la disposition Harbor :
+Disposition Harbor de la tache :
 
 * `environment/fixtures/` : copiees puis commitees (`git init` + commit « fixtures » avec
   l'identite commune de bench/core/common.py) ;

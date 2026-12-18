@@ -148,6 +148,22 @@ def test_bench_job_overrides_become_harbor_overrides(tmp_path):
     assert env.kwargs["mem_request"] == "4Gi"
 
 
+def test_bench_job_flags_keys_only_found_in_dotenv(tmp_path, monkeypatch, capsys):
+    """`bench job` lit le .env du depot, `harbor run` non : une cle qui n'y est que la doit etre
+    signalee, sans quoi la commande affichee echoue au lancement (variable absente)."""
+    import bench.cli
+    (tmp_path / ".env").write_text("OPENCODE_ONYXIA_API_KEY=k-from-dotenv\n")
+    monkeypatch.setattr(bench.cli, "REPO", tmp_path)
+    monkeypatch.delenv("OPENCODE_ONYXIA_API_KEY", raising=False)
+    monkeypatch.setenv("OPENCODE_ONYXIA_BASE_URL", "http://exported")
+    bench.cli.main(["job", "--suite", "context", "--seeds", "1", "--name", "camp",
+                    "--namespace", "ns", "--out", str(tmp_path / "cfg"), "--ingest-dir", ""])
+    out = capsys.readouterr().out
+    warning = next(line for line in out.splitlines() if line.startswith("[attention]"))
+    assert "OPENCODE_ONYXIA_API_KEY" in warning and "set -a; . ./.env" in warning
+    assert "OPENCODE_ONYXIA_BASE_URL" not in warning and "k-from-dotenv" not in out
+
+
 def test_campaign_end_to_end(tmp_path, fake_env):
     bin_dir, env = fake_env
     (bin_dir / "mode").write_text("ok")
@@ -182,6 +198,39 @@ def test_agent_key_is_scrubbed_from_every_file_of_the_job(tmp_path, fake_env):
         assert "OPENCODE_ONYXIA_API_KEY" not in meta.read_text()
     summary = json.loads((run_dir / "summary.json").read_text())
     assert summary["n_cells"] == 2
+
+
+def test_regrade_rescores_a_job_with_the_current_graders(tmp_path, fake_env):
+    """Grader corrige apres une campagne : `harbor job regrade` re-note chaque essai depuis ses
+    artefacts (workspace, transcript, bench-agent.json), sans relancer d'agent, dans un nouveau
+    job ; `bench ingest` en fait le resume. Le grader modifie est bien celui qui note."""
+    import shutil
+    bin_dir, env = fake_env
+    (bin_dir / "mode").write_text("ok")
+    job_dir, run_dir = _run_job(tmp_path, env, seeds=1)
+    before = json.loads((run_dir / "summary.json").read_text())
+    assert before["n_valid"] == 2 and before["mean_by_config"]["C0"]["repro"] == 1.0
+
+    tasks = tmp_path / "tasks-v2"
+    shutil.copytree(GRADED, tasks)
+    (grade,) = tasks.glob("*/tests/grade.py")
+    grade.write_text(grade.read_text().replace('axis="repro"),', 'axis="repro"),\n        '
+                                               'Check("v2", False, 0.0, axis="repro"),'))
+    (bin_dir / "mode").write_text("fail")       # un agent relance echouerait : il ne l'est pas
+    harbor = str(Path(sys.executable).parent / "harbor")
+    r = subprocess.run([harbor, "job", "regrade", str(job_dir), "-p", str(tasks),
+                        "-e", "bench.sandbox_local:LocalProcessEnvironment",
+                        "-o", str(tmp_path / "jobs"), "--job-name", "essai-v2", "-y"],
+                       cwd=REPO, env=env, capture_output=True, text=True, timeout=600,
+                       check=False)
+    assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    from bench.ingest import ingest
+    after = ingest(tmp_path / "jobs" / "essai-v2", tasks, tmp_path / "runs" / "essai-v2")
+    assert after["n_valid"] == 2, after.get("warnings", after)
+    assert after["mean_by_config"]["C0"]["repro"] == 0.5          # nouveau check, a 0
+    assert after["mean_by_config"]["C0"]["functional"] == 1.0
+    assert {r["tokens_total"] for r in after["records"]} == {
+        r["tokens_total"] for r in before["records"]}            # transcript d'origine
 
 
 def test_breaker_stops_the_job(tmp_path, fake_env):

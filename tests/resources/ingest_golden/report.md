@@ -24,7 +24,7 @@ Entrent dans les moyennes toutes les cellules ou l'agent a reellement tourne : `
 | C0 | 2 | 2 | 2 | 0 | 0 | 0 | 0 | 0 | 0.00 |
 | C4 | 6 | 3 | 1 | 1 | 1 | 1 | 0 | 2 | 0.50 |
 
-> ⚠️ 3 cellule(s) non valides sur 8 : voir `k8s_failure.txt` dans le dossier des cellules concernees.
+> ⚠️ 3 cellule(s) non valides sur 8 : voir `exception.txt` et `k8s_failure__agent.txt` dans le dossier de l'essai (`jobs/<job>/<essai>/`).
 
 ### Messages d'erreur les plus frequents
 

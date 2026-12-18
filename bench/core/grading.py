@@ -342,8 +342,8 @@ def run_in_project(workspace: Path, args: list[str], *, timeout: int = 300,
     uv = _uv()
     # chemin absolu obligatoire : `uv run --project <rel>` resout le chemin depuis le cwd du
     # sous-processus (= le workspace lui-meme), donc un chemin relatif donne "Project directory
-    # does not exist" - ce qui cassait silencieusement toute la notation d'un `bench regrade
-    # runs/<run>` lance avec un chemin relatif.
+    # does not exist" - ce qui cassait silencieusement toute une re-notation lancee avec un
+    # chemin relatif.
     workspace = workspace.resolve()
     env = _project_env(workspace, env_extra)
     has_project = (workspace / "pyproject.toml").is_file()

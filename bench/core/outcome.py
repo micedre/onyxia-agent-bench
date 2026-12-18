@@ -107,7 +107,7 @@ def _run_one(ws: Path, script: Path, *, timeout: int, env_extra: dict | None) ->
     du harnais : un agent qui a fait `uv add duckdb` doit pouvoir etre note (c'est le faux
     negatif ModuleNotFoundError qui avait mis t04 `tests_pass` a 0/15). `run_in_project`
     resout aussi le workspace en absolu - un chemin relatif ferait pointer le script hors du
-    cwd de l'enfant et mettrait a zero toute la notation d'un `bench regrade` en relatif."""
+    cwd de l'enfant et mettrait a zero toute une re-notation lancee en relatif."""
     rel = script.resolve().relative_to(ws.resolve())
     try:
         r, note = run_in_project(ws, ["python", str(rel)], timeout=timeout, env_extra=env_extra)

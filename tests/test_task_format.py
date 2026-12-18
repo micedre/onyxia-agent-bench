@@ -155,6 +155,14 @@ def test_new_refuses_bad_ids_and_existing_tasks(tasks_dir):
         new(tasks_dir, "t98_x", suite="all")
 
 
+def test_new_needs_a_bench_tasks_dir(tmp_path):
+    """Un dossier sans le test.sh commun n'est pas un dossier de taches du banc : refus net, et
+    aucune tache a moitie creee."""
+    with pytest.raises(ValueError, match="test.sh"):
+        new(tmp_path, "t99_exemple")
+    assert not (tmp_path / "t99_exemple").exists()
+
+
 def test_sync_reports_then_fixes_drift(tasks_dir):
     dest = new(tasks_dir, "t99_exemple")
     test_sh = dest / "tests" / "test.sh"

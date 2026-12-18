@@ -75,6 +75,9 @@ def new(tasks_dir: Path, task_id: str, *, suite: str = "candidate",
     dest = tasks_dir / task_id
     if dest.exists():
         raise FileExistsError(f"{dest} existe deja")
+    if not (tasks_dir / CANONICAL_TEST_SH).is_file():
+        raise ValueError(f"{tasks_dir / CANONICAL_TEST_SH} absent : --tasks-dir doit designer un "
+                         "dossier de taches du banc (tasks/), qui porte le test.sh commun")
     values = {"task_id": task_id, "suite": suite, "image": image}
     for src in sorted(TEMPLATE_DIR.rglob("*")):
         if src.is_dir() or "__pycache__" in src.parts:

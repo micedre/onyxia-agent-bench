@@ -23,10 +23,12 @@ TASKS_DIR = REPO / "tasks"
 SUITES = ["context", "model", "candidate", "all"]
 
 
-def _load_dotenv(path: Path) -> None:
-    """Charge un .env (KEY=VALUE) dans os.environ sans ecraser les variables deja definies."""
+def _load_dotenv(path: Path) -> set[str]:
+    """Charge un .env (KEY=VALUE) dans os.environ sans ecraser les variables deja definies.
+    Renvoie les noms charges : `harbor run` ne lit pas ce .env (le shell doit les exporter)."""
+    loaded: set[str] = set()
     if not path.is_file():
-        return
+        return loaded
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
@@ -36,6 +38,8 @@ def _load_dotenv(path: Path) -> None:
         value = value.strip().strip("'\"")
         if key and key not in os.environ:
             os.environ[key] = value
+            loaded.add(key)
+    return loaded
 
 
 def cmd_list(args) -> None:
@@ -98,10 +102,12 @@ def cmd_job(args) -> None:
         print(f"{path} : {len(ids)} tache(s) x {len(configs)} barreau(x) x {args.seeds} "
               f"seed(s), modele {cfg['agents'][0]['model_name']}")
         print(f"  {command(path, ingest_dir=Path(args.ingest_dir) if args.ingest_dir else None)}")
+    from_dotenv = getattr(args, "dotenv_keys", set())
     missing = sorted({k for cfg in jobs for k in cfg["agents"][0]["env"]
-                      if not os.environ.get(k)})
+                      if not os.environ.get(k) or k in from_dotenv})
     if missing:
-        print(f"[attention] a exporter avant `harbor run` : {', '.join(missing)}")
+        hint = " (lues dans .env : set -a; . ./.env; set +a)" if from_dotenv & set(missing) else ""
+        print(f"[attention] a exporter avant `harbor run` : {', '.join(missing)}{hint}")
 
 
 def cmd_ingest(args) -> None:
@@ -223,8 +229,9 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> None:
-    _load_dotenv(REPO / ".env")
+    loaded = _load_dotenv(REPO / ".env")
     args = build_parser().parse_args(argv)
+    args.dotenv_keys = loaded
     args.func(args)
 
 

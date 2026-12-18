@@ -1,9 +1,8 @@
 """Parseurs des sorties d'agent : `opencode run --format json` et `claude -p --output-format
 stream-json`, vers un `Transcript` (tours, tokens, outils, refus de permission, sous-agents).
 
-Portes tels quels depuis opencode_driver.py et claude_driver.py (docs/harbor-rewrite-plan.md,
-phase 1). Aucune dependance a k8s, MLflow ou Harbor : ce module est charge par la notation dans
-le pod verifier et par l'ingestion des jobs Harbor.
+Aucune dependance a k8s, MLflow ou Harbor : ce module est charge par la notation dans le pod
+verifier et par l'ingestion des jobs Harbor.
 """
 from __future__ import annotations
 

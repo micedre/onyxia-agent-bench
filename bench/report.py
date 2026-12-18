@@ -156,7 +156,8 @@ def render_markdown(summary: dict, meta: dict) -> str:
         lost = sum(rel["n_cells"] - rel["n_valid"] for rel in reliability.values())
         if lost:
             out.append(f"> ⚠️ {lost} cellule(s) non valides sur {n_cells} : voir "
-                       "`k8s_failure.txt` dans le dossier des cellules concernees.")
+                       "`exception.txt` et `k8s_failure__agent.txt` dans le dossier de "
+                       "l'essai (`jobs/<job>/<essai>/`).")
             out.append("")
         freq = frequent_messages(records)
         if freq:

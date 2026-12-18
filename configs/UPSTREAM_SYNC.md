@@ -61,6 +61,10 @@ note on this) - if it doesn't, running `bench run --model onyxia/qwen3-8-27b` ex
 new model for the primary `build` agent but subagents (python-ds, r-ds, mlops, reviewer)
 could silently keep running on the old model. Worth confirming with a real run before
 trusting a qwen3-8-27b comparison that involves subagent delegation.
+*Update 2026-12-18: resolved.* A delegated `r-ds` agent did stay on the old model, so
+`bench/layers.py:opencode_config` now writes the job's model into the top-level `"model"` and
+into every agent's `"model"` (except `reviewer` and `dataviz-vision`). `bench run` is gone:
+campaigns run as `bench job --model …` then `harbor run` (see the README).
 
 **3. (Known gap, not yet handled) top-level `"edit": "allow"` survives into C4.**
 `configs/c0_bare/opencode.json` grants `edit`/`bash` at top level so that the bare C0 agent can

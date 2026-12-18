@@ -103,7 +103,7 @@ Progress template:
 - [ ] Phase 4 — verifier pod
 - [ ] Phase 5 — running, reporting, Argo
 - [ ] Phase 6 — C0 parity, re-baseline, README
-- [ ] Phase 7 — simplification (deletes the old plumbing; tag legacy-harness-v0 first), see `docs/harbor-simplification-plan.md`
+- [x] Phase 7 — simplification (deletes the old plumbing; tag legacy-harness-v0 first), see `docs/harbor-simplification-plan.md` (2026-12-18)
 ### Notes
 (decisions, spike findings, deviations from the plan, with dates)
 ```
@@ -211,7 +211,7 @@ Layer placement checks:
 - [x] Phase 4 — verifier pod (2026-12-16; see Notes)
 - [x] Phase 5 — running, reporting, Argo (2026-12-16; see Notes — Argo template not yet applied/run)
 - [ ] Phase 6 — C0 parity, re-baseline, README
-- [ ] Phase 7 — simplification (deletes the old plumbing; tag legacy-harness-v0 first), see `docs/harbor-simplification-plan.md`
+- [x] Phase 7 — simplification (deletes the old plumbing; tag legacy-harness-v0 first), see `docs/harbor-simplification-plan.md` (2026-12-18)
 
 ### Notes
 (decisions, spike findings, deviations from the plan, with dates)
@@ -931,3 +931,20 @@ grader read. Report sections « opencode 2.6.1 » and « Accès réseau des agen
 Next (user decisions): drop `BENCH_IMAGE` from the agent pod env and add an egress
 NetworkPolicy (DNS + LLM gateway) before any other run; handle `websearch` and background
 jobs; then make the 2.6.1 image the default and re-baseline every model as the new series.
+
+#### 2026-12-18 — Phase 7 done: simplification
+All steps of `docs/harbor-simplification-plan.md` are done, one commit each on `feat/harbor-rewrite`.
+The legacy harness is gone (tag `legacy-harness-v0` on `7cbd4ec`, local only). The package is now
+`bench/` + `bench/core/`, the latter shipped whole to the verifier. Tasks hold only their content,
+and 9 of them have a `solution/` checked as Harbor oracles. opencode is 2.x only. Agent keys go
+through `agents[].env`, with no Kubernetes Secret, and the preflight runs inside `harbor run`.
+Ingestion needs no `RunResult`; a golden summary and report pin its output.
+- Done from the previous "Next": `BENCH_IMAGE` reaches only the verifier (step 4); the 2.6.1
+  image is the default (step 8).
+- Still open: egress NetworkPolicy (Harbor `network_mode = "allowlist"`); `websearch` and
+  background jobs; solutions for the other tasks; a tighter t14 grader (an untouched workspace
+  scores 0.71); re-baseline every model as the new series.
+- Not yet run on the cluster: the phase 7 Argo template (needs the branch pushed and the template
+  re-applied, user's go-ahead). At merge: `repo_ref` → `main`. The pod-image workflow then rebuilds
+  the `-opencode2.6.1` tag, so re-pin its digest if a run must cite the old one.
+

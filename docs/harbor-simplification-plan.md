@@ -285,7 +285,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - [x] Step 9 — preflight inside `harbor run` (2026-12-18)
 - [x] Step 10 — lighter sandbox and job generation (2026-12-18)
 - [x] Step 11 — ingest without the legacy record machinery (2026-12-18)
-- [ ] Step 12 — docs and memory
+- [x] Step 12 — docs and memory (2026-12-18)
 
 ### Notes
 (decisions, surprises, deviations from the plan, commit ids, with dates)
@@ -462,4 +462,27 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
   the pod, never kubectl's.
 - `plugins.py` is unchanged: the breaker already read `TrialResult` (`trial_outcome`).
 - `bench compare` still reads the committed runs, legacy and Harbor alike.
+
+**2026-12-18, step 12.**
+- `README.md` rewritten around the Harbor flow:
+  - `bench job` → `harbor run --plugin bench` → ingest, plus `harbor view`, `harbor job resume`,
+    `harbor job regrade` and `bench compare`;
+  - the two sandboxes, and a new "Ajouter une tâche" (`bench task new|sync`, `solution/`,
+    oracle/nop);
+  - methodology and catalogue kept, with their paths updated.
+- `argo/README.md` rewritten for the Harbor template only. It says plainly that the phase 7 changes
+  have not run on the cluster yet.
+- Smaller doc fixes: `.env.example`, stale docstrings (runner, drivers, `configs.materialize`,
+  `bench regrade`), and `configs/UPSTREAM_SYNC.md` (the per-agent model question is resolved).
+- Found while documenting:
+  - `harbor run` / `harbor job resume` don't read `.env`, so `bench job` now also flags keys
+    found only in `.env` (`set -a; . ./.env; set +a`);
+  - `bench task new --tasks-dir` without `test.sh` crashed halfway, and now refuses upfront;
+  - the report pointed to `k8s_failure.txt` "dans le dossier des cellules". It now points to
+    `exception.txt` / `k8s_failure__agent.txt` in the trial folder; the golden `report.md`
+    changed on that one line.
+- New test `test_regrade_rescores_a_job_with_the_current_graders`: `harbor job regrade` on a bench
+  job (local sandbox) re-grades from the artifacts with the edited grader and reruns no agent.
+  `bench ingest` reads the result. Jobs played by `oracle`/`nop` can't be regraded (no transcript
+  artifact): Harbor refuses them with `RegradeError`.
 
