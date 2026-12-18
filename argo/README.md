@@ -182,15 +182,29 @@ de 7 jours (les résultats sont dans MLflow) ; le workflow entier est plafonné 
 et de re-référence (`docs/harbor-rebaseline-report.md`) ont tourné avec ce template, 4 essais en
 parallèle et journalisation dans MLflow.
 
-**Pas encore vérifié sur le cluster** : les changements de la phase 7
-(`docs/harbor-simplification-plan.md`). Ils portent sur les clés de l'agent sans Secret Kubernetes,
-le pré-contrôle dans `harbor run`, les ressources (plafond et plancher), le label de campagne tiré
-du dossier du job et `rbac.yaml` sans droit sur les Secrets. Ils sont couverts hors cluster :
-`tests/test_argo_workflow.py` exécute le script de l'orchestrateur avec `git`, `uv` et `harbor`
-simulés (garde-fous, arguments, valeurs hostiles inertes, pré-contrôle refusé), et
-`tests/test_harbor_sandbox_k8s.py` vérifie avec un faux `kubectl` les manifestes et le chemin des
-clés (stdin de l'exec de l'agent, jamais argv, manifeste ni verifier). Le premier run après la
-fusion le confirmera : il demande de pousser la branche et de réappliquer le template.
+**Vérifié sur le cluster le 2026-12-18** : les changements de la phase 7
+(`docs/harbor-simplification-plan.md`), par la campagne `phase7-check` (template réappliqué, banc à
+`990dc03`, opencode, `onyxia/qwen4-35b-moe`, t10 et t23, C0/C4, 1 seed, expérience MLflow
+`harbor-phase7-check`) :
+- 4/4 essais valides, `result` rempli, rapport et runs MLflow (parent et enfants) produits ;
+- pré-contrôle exécuté dans `harbor run` (`passerelle OK, modele qwen4-35b-moe disponible`) ;
+- aucun Secret créé ; les pods d'essai n'ont ni `envFrom` ni clé dans leur spec (seulement
+  l'identité git) et tournent sous `default` ; dans le `config.json` du job, les clés ne sont que
+  des gabarits `${NOM}`, et la valeur de la clé du modèle n'apparaît dans aucun des 184 fichiers de
+  l'archive du job ;
+- pods *Burstable* 500m/2Gi → 2 CPU/8Gi, agent puis verifier (8 pods pour 4 essais, jamais plus de
+  4 en même temps), rôle tiré du nom de session (`__env`) ;
+- l'image des essais est enregistrée dans les 4 rapports de notation ; 4 trajectoires pour
+  `harbor view` ;
+- rien ne reste en fin de workflow (ni Job, ni pod, ni Secret de la campagne).
+
+Avertissement sans effet vu dans les logs : « LiteLLM could not resolve model
+'onyxia/qwen4-35b-moe' », émis par la classe `OpenCodeV2` de Harbor, dont hérite notre agent : il ne
+résout pas lui-même le modèle et le passe tel quel à opencode.
+
+**Pas encore fait** : réappliquer `rbac.yaml`, qui retire les droits sur les Secrets. Le Role
+appliqué dans le namespace les donne encore, parce que l'ancien template `onyxia-agent-bench`, qui
+crée un Secret par run, y est toujours. La campagne ci-dessus n'a touché aucun Secret.
 
 **Deux erreurs que seul le vrai cluster a montrées**, utiles si vous modifiez le template : un
 paramètre `{{...}}` ne peut pas figurer dans une quantité (`resources`, `sizeLimit`), Argo la valide

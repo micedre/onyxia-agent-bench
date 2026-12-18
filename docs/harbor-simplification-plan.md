@@ -472,6 +472,9 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
   - methodology and catalogue kept, with their paths updated.
 - `argo/README.md` rewritten for the Harbor template only. It says plainly that the phase 7 changes
   have not run on the cluster yet.
+  - Update 2026-12-18: they have now run there, in campaign `phase7-check`: 4/4 valid, no Secret,
+    Burstable pods, nothing left (details in `docs/harbor-rewrite-plan.md`, "Phase 7 validated on
+    the cluster").
 - Smaller doc fixes: `.env.example`, stale docstrings (runner, drivers, `configs.materialize`,
   `bench regrade`), and `configs/UPSTREAM_SYNC.md` (the per-agent model question is resolved).
 - Found while documenting:

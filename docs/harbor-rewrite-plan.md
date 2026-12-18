@@ -944,7 +944,28 @@ Ingestion needs no `RunResult`; a golden summary and report pin its output.
 - Still open: egress NetworkPolicy (Harbor `network_mode = "allowlist"`); `websearch` and
   background jobs; solutions for the other tasks; a tighter t14 grader (an untouched workspace
   scores 0.71); re-baseline every model as the new series.
-- Not yet run on the cluster: the phase 7 Argo template (needs the branch pushed and the template
-  re-applied, user's go-ahead). At merge: `repo_ref` → `main`. The pod-image workflow then rebuilds
-  the `-opencode2.6.1` tag, so re-pin its digest if a run must cite the old one.
+- At merge: `repo_ref` → `main`. The pod-image workflow then rebuilds the `-opencode2.6.1` tag,
+  so re-pin its digest if a run must cite the old one.
+
+#### 2026-12-18 — Phase 7 validated on the cluster
+Branch pushed (`990dc03`), `argo/harbor-workflowtemplate.yaml` re-applied (generation 6). Campaign
+`phase7-check` (workflow `phase7-check-7t8sl`): opencode, `onyxia/qwen4-35b-moe`, t10 + t23, C0/C4,
+1 seed, MLflow experiment `harbor-phase7-check`.
+- 4/4 valid, `result` = "C4-C0 apparie +0.11 (n=2)"; report, parent and child MLflow runs, job
+  archive.
+- The preflight ran inside `harbor run` (`passerelle OK, modele qwen4-35b-moe disponible`).
+- No Secret was created (polled every 4 s). Trial pods had no `envFrom` and no key in their spec,
+  only the git identity, and ran under `default`. `config.json` holds only `${NAME}` templates. The
+  model key's value occurs in none of the 184 files of the job archive (checked in-process against
+  the Secret, never printed). The agents didn't print it, so Harbor's scrub wasn't exercised.
+- Pods were Burstable at 500m/2Gi → 2/8Gi: 8 pods for 4 trials, at most 4 running at once. The role
+  came from the session name. Agent pods were stopped by `stop()` ("Stopping container cell"), not
+  killed.
+- The image was recorded in all 4 grade reports. There were 4 trajectories, and nothing was left at
+  the end.
+- Harmless new log line: "LiteLLM could not resolve model 'onyxia/qwen4-35b-moe'", from Harbor's
+  `OpenCodeV2` base class.
+- Not applied: `argo/rbac.yaml` without Secrets rights. The namespace Role still grants them,
+  because the legacy template `onyxia-agent-bench` is still installed and creates a Secret per run.
+  Removing both needs the user's go-ahead.
 
