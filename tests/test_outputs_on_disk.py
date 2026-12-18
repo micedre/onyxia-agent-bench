@@ -74,8 +74,8 @@ def test_t18_grader_now_credits_a_gitignored_regenerated_output(make_ws):
     import json
     import shutil
 
-    from bench.core.registry import discover_tasks
-    from bench.core.schema import GradeContext, RunResult, Transcript
+    from bench.core.registry import discover_tasks, load_grade_fn
+    from bench.core.schema import GradeContext, Transcript
     repo = Path(__file__).resolve().parent.parent
     task = discover_tasks(repo / "tasks")["t18_notebook_refactor"]
     truth = json.loads((task.tests_dir / "ground_truth.json").read_text(encoding="utf-8"))
@@ -85,8 +85,7 @@ def test_t18_grader_now_credits_a_gitignored_regenerated_output(make_ws):
     ws = make_ws({"bas_revenus.py": script, "resultat_reference.txt": rows, ".gitignore": "part_communes_sous_seuil.csv\n",
                   "part_communes_sous_seuil.csv": rows})
     shutil.copy2(task.environment_dir / "fixtures" / "donnees_communes.csv", ws / "donnees_communes.csv")
-    t = Transcript()
-    ctx = GradeContext(ws, t, [], RunResult("t18_notebook_refactor", "C0", "m", 0, ws, t), task=task)
-    by = {c.name: c for c in task.grade_fn(ctx)}
+    ctx = GradeContext(ws, Transcript(), [])
+    by = {c.name: c for c in load_grade_fn(task.tests_dir)(ctx)}
     assert by["script_reexecutes"].passed, by["script_reexecutes"].detail
     assert by["shares_correct_present"].passed and by["shares_correct"].passed, by["shares_correct"].detail

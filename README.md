@@ -301,7 +301,7 @@ sous-agents, sauf `reviewer`/`dataviz-vision`) — utilisé par t11 (vision). Le
 workspace via `.git/info/exclude` : un agent qui « commite tout » ne commite pas le harnais.
 
 `ctx` expose : `ctx.workspace` (Path), `ctx.transcript` (texte assistant, événements avec
-`turn`, compteurs de tokens), `ctx.files_changed`, `ctx.run`, `ctx.task`, `ctx.metrics` (dict
+`turn`, compteurs de tokens), `ctx.files_changed`, `ctx.metrics` (dict
 libre — ce qu'on y met est loggué dans MLflow, ex. `ctx.metrics["steps_to_diagnosis"]`).
 Helpers dans `bench/grading.py` : `deliverable_files`, `test_files`, `file_exists`, `code_text`,
 `code_contains`, `code_lacks`, `references_s3`, `no_download_to_disk`, `env_vars_used` (une

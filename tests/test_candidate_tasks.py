@@ -7,18 +7,16 @@ import statistics
 import subprocess
 from pathlib import Path
 
-from bench.core.registry import discover_tasks
-from bench.core.schema import GradeContext, GradeReport, RunResult, Transcript
+from bench.core.registry import discover_tasks, load_grade_fn
+from bench.core.schema import GradeContext, GradeReport, Transcript
 
 REPO = Path(__file__).resolve().parent.parent
 TASKS = discover_tasks(REPO / "tasks")
 
 
 def _grade(task_id, ws, text=""):
-    t = Transcript(text=text)
-    run = RunResult(task_id, "C0", "m", 0, ws, t)
-    ctx = GradeContext(ws, t, [], run, task=TASKS[task_id])
-    rep = GradeReport(TASKS[task_id].grade_fn(ctx))
+    ctx = GradeContext(ws, Transcript(text=text), [])
+    rep = GradeReport(load_grade_fn(TASKS[task_id].tests_dir)(ctx))
     return rep, {c.name: c for c in rep.checks}
 
 

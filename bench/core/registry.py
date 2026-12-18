@@ -5,8 +5,8 @@
     tasks/<id>/tests/grade.py   le grader (fonction grade(ctx)), avec sa verite terrain
     tasks/<id>/environment/     fixtures/ (commitees) et untracked/ (deposees apres le commit)
 
-N'importe pas Harbor : ce module sert aussi l'ancien harnais (jusqu'a la phase 7 du plan
-docs/harbor-rewrite-plan.md) et la notation dans le pod verifier.
+N'importe pas Harbor : il sert aussi a la notation dans le pod verifier. Lister les taches
+n'importe aucun grader (`load_grade_fn` le charge a la demande).
 """
 from __future__ import annotations
 
@@ -57,7 +57,6 @@ def load_task(task_dir: Path) -> TaskSpec:
         id=task_dir.name,
         prompt=(task_dir / INSTRUCTION).read_text(encoding="utf-8"),
         dir=task_dir,
-        grade_fn=load_grade_fn(task_dir / TESTS_DIR),
         timeout_s=int(timeout) if timeout else 900,
         tags=list(meta.get("tags") or []),
         budget_tokens=int(meta["budget_tokens"]) if meta.get("budget_tokens") else None,

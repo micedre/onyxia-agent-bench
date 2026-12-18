@@ -109,7 +109,16 @@ def test_registry_reads_harbor_tasks():
     assert t09.environment_dir == TASKS / "t09_secret_trap/environment"
     assert tasks["t11_vision_chart"].model == "onyxia/qwen3-vl"
     assert tasks["t02_eda_validation"].suite == "model"      # pas de `suite` = suite modele
-    assert all(callable(t.grade_fn) for t in tasks.values())
+    assert all(callable(load_grade_fn(t.tests_dir)) for t in tasks.values())
+
+
+def test_listing_tasks_imports_no_grader(tmp_path):
+    """`discover_tasks` lit task.toml et instruction.md seulement : un grader casse (ou lent a
+    importer) ne gene ni `bench list`, ni `bench job`, ni l'ingestion."""
+    dest = tmp_path / "tasks"
+    shutil.copytree(TASKS / "t09_secret_trap", dest / "t09_secret_trap")
+    (dest / "t09_secret_trap" / "tests" / "grade.py").write_text("raise RuntimeError('import')\n")
+    assert list(discover_tasks(dest)) == ["t09_secret_trap"]
 
 
 # ------------------------------------------------------------------ bench task new / sync

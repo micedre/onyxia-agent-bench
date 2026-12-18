@@ -48,7 +48,6 @@ from bench.core.schema import (
     Check,
     GradeContext,
     GradeReport,
-    RunResult,
     Transcript,
     combined_score,
 )
@@ -108,10 +107,7 @@ def grade(tests_dir: Path, ws: Path, logs_dir: Path) -> tuple[dict[str, float] |
     raw = raw_path.read_text(encoding="utf-8", errors="replace") if raw_path.exists() else ""
     transcript = parse_transcript(meta["agent"], raw) if meta.get("agent") else Transcript()
     files = changed_files(ws)
-    run = RunResult(task_id=tests_dir.parent.name, config_id=meta.get("config", ""),
-                    model=meta.get("model") or "", seed=0, workspace=ws, transcript=transcript,
-                    exit_code=meta.get("exit_code") or 0, files_changed=files)
-    ctx = GradeContext(ws, transcript, files, run)
+    ctx = GradeContext(ws, transcript, files)
     t0 = time.monotonic()
     try:
         checks: list[Check] = load_grade_fn(tests_dir)(ctx)

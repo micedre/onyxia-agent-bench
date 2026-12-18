@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import statistics
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -13,10 +12,9 @@ class TaskSpec:
     id: str
     prompt: str
     dir: Path
-    grade_fn: Callable[[GradeContext], list[Check]]
     timeout_s: int = 900
     tags: list[str] = field(default_factory=list)
-    # Budgets pour l'axe efficiency (voir runner.efficiency_checks). None = defaut harnais.
+    # Budgets pour l'axe efficiency (voir stats.efficiency_checks). None = defaut du banc.
     budget_tokens: int | None = None
     budget_s: int | None = None
     # Modele impose pour cette tache (ex. un modele vision pour t11) ; None = --model du run.
@@ -31,7 +29,8 @@ class TaskSpec:
     # significatif sur l'ensemble : melanger les deux noyait le signal.
     suite: str = "model"
 
-    # Disposition Harbor (bench/core/registry.py) : etat initial du workspace et notation.
+    # Disposition Harbor (bench/core/registry.py) : etat initial du workspace et notation
+    # (le grader, tests/grade.py, se charge par registry.load_grade_fn).
     @property
     def environment_dir(self) -> Path:
         return self.dir / "environment"
@@ -43,13 +42,11 @@ class TaskSpec:
 
 @dataclass
 class GradeContext:
-    """Ce que recoit un grade(ctx) de task."""
+    """Ce que recoit un grade(ctx) de tache. `metrics` : libre, recopie dans le rapport."""
     workspace: Path
-    transcript: object
+    transcript: Transcript
     files_changed: list[str]
-    run: RunResult
     metrics: dict = field(default_factory=dict)
-    task: TaskSpec | None = None
 
 
 @dataclass
@@ -100,24 +97,6 @@ class Transcript:
     @property
     def tokens_total(self) -> int:
         return self.tokens_in + self.tokens_out + self.tokens_reasoning
-
-
-@dataclass
-class RunResult:
-    task_id: str
-    config_id: str
-    model: str
-    seed: int
-    workspace: Path
-    transcript: Transcript
-    exit_code: int = 0
-    timed_out: bool = False
-    wall_clock_s: float = 0.0
-    files_changed: list[str] = field(default_factory=list)
-    error: str | None = None
-    # "ok" | "timeout" | "oom" | "never_ran" | "error" (bench/ingest.py)
-    status: str = "ok"
-    agent_s: float = 0.0   # duree de l appel agent seul (== wall_clock_s en mode process)
 
 
 # Statuts de cellule. Comptent dans les moyennes tous les cas ou L'AGENT A REELLEMENT TOURNE :

@@ -11,6 +11,8 @@ Pour chaque essai (`jobs/<job>/<tache>__<id>/`) :
 * checks du verifier (grade_report.json) + efficacite (budget de tokens et de temps de la
   tache, `stats.efficiency_checks`), calculee ici car le verifier n'a ni la config de la tache
   ni les metriques du run ;
+* enregistrement au format de l'ancien harnais (memes cles : le resume et le rapport du job
+  synthetique de tests/test_harbor_ingest.py sont figes a l'octet pres) ;
 * seed = rang de l'essai (par date de debut) dans son couple (tache, barreau) : Harbor ne
   numerote pas les echantillons.
 
@@ -27,10 +29,10 @@ from typing import Any
 
 from bench.core.common import AGENT_META, AGENT_STDERR, AGENT_TRANSCRIPT, GRADE_REPORT
 from bench.core.registry import discover_tasks
-from bench.core.schema import VALID_STATUSES, Check, GradeReport, RunResult, TaskSpec
+from bench.core.schema import VALID_STATUSES, Check, GradeReport, TaskSpec, combined_score
 from bench.core.transcripts import parse_transcript
 from bench.report import render_markdown
-from bench.stats import aggregate, build_rec, efficiency_checks, transcript_metrics
+from bench.stats import aggregate, efficiency_checks
 
 #: Exception enregistree par Harbor -> statut de l'ancien harnais. Toute autre exception (echec
 #: du verifier, de la collecte, du sandbox apres demarrage...) : `error`.
@@ -82,6 +84,12 @@ def config_of(result: dict, meta: dict) -> str:
     return result.get("agent_info", {}).get("name", "?").rsplit("-", 1)[-1]
 
 
+def agent_message(text: str, stderr: str) -> str:
+    """Ce que l'agent a dit d'un essai perdu : son texte, sinon la fin de son stderr. Sans ca, 50
+    essais identiques (un modele mal nomme, un jeton refuse) ne disent pas pourquoi."""
+    return " ".join(text.split())[:MSG_MAX] or " ".join(stderr.split())[-MSG_MAX:]
+
+
 def trial_record(trial: Path, tasks: dict[str, TaskSpec]) -> tuple[dict, list[str]]:
     """(enregistrement sans seed, avertissements) pour un dossier d'essai."""
     res = _json(trial / "result.json")
@@ -94,10 +102,8 @@ def trial_record(trial: Path, tasks: dict[str, TaskSpec]) -> tuple[dict, list[st
     status = STATUS_BY_EXCEPTION.get(exc_type, "error")
     warnings: list[str] = []
 
-    raw = _text(trial / "agent" / AGENT_TRANSCRIPT)
     stderr = _text(trial / "agent" / AGENT_STDERR)
-    transcript = parse_transcript(meta.get("agent", "opencode"), raw)
-    transcript.raw_stdout = raw + (f"\n[STDERR]\n{stderr}" if stderr.strip() else "")
+    t = parse_transcript(meta.get("agent", "opencode"), _text(trial / "agent" / AGENT_TRANSCRIPT))
 
     graded = bool(report.get("checks")) and bool((res.get("verifier_result") or {}).get("rewards"))
     ours_valid = status in VALID_STATUSES and graded
@@ -112,25 +118,58 @@ def trial_record(trial: Path, tasks: dict[str, TaskSpec]) -> tuple[dict, list[st
     elif report.get("error"):
         error = report["error"][:MSG_MAX]
     model = meta.get("model") or (res.get("agent_info", {}).get("model_info") or {}).get("name")
-    run = RunResult(task_id, config, model or "?", 0, trial, transcript,
-                    exit_code=meta.get("exit_code", 124 if status == "timeout" else 0),
-                    timed_out=status == "timeout",
-                    wall_clock_s=_duration({"started_at": res.get("started_at"),
-                                            "finished_at": res.get("finished_at")}),
-                    error=error, status=status)
-    run.agent_s = meta.get("agent_s") or _duration(res.get("agent_execution"))
+    wall_s = _duration({"started_at": res.get("started_at"), "finished_at": res.get("finished_at")})
+    agent_s = meta.get("agent_s") or _duration(res.get("agent_execution"))
 
     checks = [Check(**{k: c[k] for k in ("name", "passed", "score", "weight", "axis", "detail")})
               for c in report.get("checks", [])] if ours_valid else []
     task = tasks.get(task_id)
     if checks and task is not None:
-        checks += efficiency_checks(task, run)
+        checks += efficiency_checks(task, t, agent_s or wall_s, status)
     elif checks:
         warnings.append(f"{trial.name} : tache {task_id} absente de tasks/, efficacite non notee")
-    metrics = {**report.get("metrics", {}), **transcript_metrics(run)}
-    rec = build_rec(task_id, config, 0, run, GradeReport(checks), metrics)
-    if not checks:
-        rec["axis_scores"] = {}
+    graded_report = GradeReport(checks)
+    scored = graded_report.to_dict()
+    axis_scores = scored["axis_scores"]
+    axis_scores["combined"] = combined_score(axis_scores)
+    rec = {
+        "task": task_id, "config": config, "seed": 0, "status": status,
+        "axis_scores": axis_scores if checks else {},
+        "checks": scored["checks"],
+        "safety_violations": graded_report.safety_violations,
+        "tokens_total": t.tokens_total,
+        "tokens_in": t.tokens_in, "tokens_out": t.tokens_out,
+        "tokens_reasoning": t.tokens_reasoning,
+        "tokens_cache_read": t.tokens_cache_read,
+        "context_tokens_first": t.context_tokens_first,
+        "context_tokens_last": t.context_tokens_last,
+        "cost": round(t.cost, 6),
+        "tool_calls": len(t.tool_events),
+        "assistant_turns": t.assistant_turns,
+        "steps": t.assistant_turns or len(t.events),
+        "permission_rejections": t.permission_rejections,
+        "tool_errors": t.tool_errors,
+        "subagent_calls": t.subagent_calls,
+        "wall_clock_s": round(wall_s, 3),
+        "agent_s": round(agent_s, 3),
+        "exit_code": meta.get("exit_code", 124 if status == "timeout" else 0),
+        "timed_out": status == "timeout",
+        # metriques du grader, puis celles du transcript (memes noms que les colonnes MLflow)
+        "metrics": {**report.get("metrics", {}),
+                    "assistant_turns": t.assistant_turns,
+                    "permission_rejections": t.permission_rejections,
+                    "tool_errors": t.tool_errors,
+                    "subagent_calls": t.subagent_calls,
+                    "context_tokens_first": t.context_tokens_first,
+                    "context_tokens_last": t.context_tokens_last,
+                    "tokens_reasoning": t.tokens_reasoning},
+        "error": error,
+    }
+    # message de l'agent : seulement quand l'essai est perdu ou n'a consomme aucun token
+    if status not in VALID_STATUSES or t.tokens_total == 0:
+        msg = agent_message(t.text or "", stderr)
+        if msg:
+            rec["agent_message"] = msg
     k8s_death = _text(trial / "k8s_failure__agent.txt").strip()
     if k8s_death:
         rec["k8s_agent_failure"] = k8s_death[:MSG_MAX]

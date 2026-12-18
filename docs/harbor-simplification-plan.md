@@ -284,7 +284,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - [x] Step 8 — opencode 2.x only (2026-12-18)
 - [x] Step 9 — preflight inside `harbor run` (2026-12-18)
 - [x] Step 10 — lighter sandbox and job generation (2026-12-18)
-- [ ] Step 11 — ingest without the legacy record machinery
+- [x] Step 11 — ingest without the legacy record machinery (2026-12-18)
 - [ ] Step 12 — docs and memory
 
 ### Notes
@@ -446,4 +446,20 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
   `start()` deletes its own Job first. The others expire (`activeDeadlineSeconds`) or go with the
   Argo cleanup by `bench/campaign` (unchanged).
 - `jobgen`: the k8s sandbox kwargs are just `{"campaign": name}`.
+
+**2026-12-18, step 11.**
+- The golden test went in first, in its own commit (`3bdd6a1`):
+  `tests/resources/ingest_golden/{summary.json,report.md}`, from the code before this step. The
+  rewritten ingest reproduces both byte for byte. To change them on purpose:
+  `BENCH_REGEN_GOLDEN=1 pytest -k golden`, then review the diff.
+- `schema`: `RunResult` is deleted. `GradeContext(workspace, transcript, files_changed, metrics)`
+  (no grader read `ctx.run` / `ctx.task`). `TaskSpec` has no `grade_fn`: `discover_tasks` imports
+  no grader (tested with a broken `grade.py`); callers use `load_grade_fn(task.tests_dir)`.
+- `stats`: `efficiency_checks(task, transcript, agent_s, status)`. `build_rec`, `crashed_rec`,
+  `transcript_metrics` and `agent_message` are deleted.
+- `ingest.trial_record` builds the record itself, with the same keys in the same order.
+  `agent_message(text, stderr)` lost its kubectl branch: the agent's stderr is its own file in
+  the pod, never kubectl's.
+- `plugins.py` is unchanged: the breaker already read `TrialResult` (`trial_outcome`).
+- `bench compare` still reads the committed runs, legacy and Harbor alike.
 

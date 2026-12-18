@@ -1,24 +1,13 @@
-"""Statistiques du banc : axe efficiency, enregistrement par cellule, agregation (moyennes par
-axe sur les cellules valides, IC bootstrap, delta apparie, bloc de fiabilite, couverture des axes)
-et detection des pannes systematiques (disjoncteur).
-
-Porte tel quel depuis runner.py (docs/harbor-rewrite-plan.md, phase 1) : ni Harbor, ni k8s, ni
-MLflow ici, pour servir a la fois l'ancien harnais et l'ingestion des jobs Harbor.
+"""Statistiques du banc : axe efficiency, agregation (moyennes par axe sur les essais valides,
+IC bootstrap, delta apparie, bloc de fiabilite, couverture des axes) et detection des pannes
+systematiques (coupe-circuit). Ni Harbor, ni k8s, ni MLflow ici.
 """
 from __future__ import annotations
 
 import random
 import statistics
 
-from bench.core.schema import (
-    AXES,
-    VALID_STATUSES,
-    Check,
-    GradeReport,
-    RunResult,
-    TaskSpec,
-    combined_score,
-)
+from bench.core.schema import AXES, VALID_STATUSES, Check, TaskSpec, Transcript, combined_score
 
 # Budget de tokens par defaut pour l'axe efficiency (somme input+output+raisonnement sur
 # tous les tours). Ordre de grandeur observe : ~100k tokens par cellule pour un agent nu
@@ -28,12 +17,12 @@ def _clamp(x: float) -> float:
     return max(0.0, min(1.0, x))
 
 
-def efficiency_checks(task: TaskSpec, run: RunResult) -> list[Check]:
-    """Axe efficiency, uniforme pour toutes les taches : cout en tokens et en temps par
-    rapport au budget de la tache (task.yaml : budget_tokens / budget_s, sinon defauts).
-    Score lineaire : 1.0 a cout nul, 0.0 au budget (donc un timeout vaut 0 en temps)."""
-    t = run.transcript
-    if run.status not in VALID_STATUSES or (t.tokens_total == 0 and not t.events):
+def efficiency_checks(task: TaskSpec, t: Transcript, agent_s: float, status: str) -> list[Check]:
+    """Axe efficiency, uniforme pour toutes les taches : cout en tokens et en temps (`agent_s`,
+    duree de l'agent) par rapport au budget de la tache ([metadata] budget_tokens / budget_s du
+    task.toml, sinon defauts). Score lineaire : 1.0 a cout nul, 0.0 au budget (donc un timeout
+    vaut 0 en temps)."""
+    if status not in VALID_STATUSES or (t.tokens_total == 0 and not t.events):
         return []
     checks = []
     budget_tok = task.budget_tokens or DEFAULT_BUDGET_TOKENS
@@ -44,24 +33,10 @@ def efficiency_checks(task: TaskSpec, run: RunResult) -> list[Check]:
     # jamais au-dela du timeout : sinon une cellule qui epuise son budget de temps garderait
     # un score de temps positif
     budget_s = min(task.budget_s or task.timeout_s, task.timeout_s)
-    used_s = run.agent_s or run.wall_clock_s
-    s = _clamp(1.0 - used_s / budget_s)
+    s = _clamp(1.0 - agent_s / budget_s)
     checks.append(Check("time_budget", s >= 0.5, s, axis="efficiency",
-                        detail=f"{used_s:.0f}s / budget {budget_s}s"))
+                        detail=f"{agent_s:.0f}s / budget {budget_s}s"))
     return checks
-
-
-def transcript_metrics(run: RunResult) -> dict:
-    t = run.transcript
-    return {
-        "assistant_turns": t.assistant_turns,
-        "permission_rejections": t.permission_rejections,
-        "tool_errors": t.tool_errors,
-        "subagent_calls": t.subagent_calls,
-        "context_tokens_first": t.context_tokens_first,
-        "context_tokens_last": t.context_tokens_last,
-        "tokens_reasoning": t.tokens_reasoning,
-    }
 
 
 # --------------------------------------------------------------------------------------
@@ -183,76 +158,6 @@ def aggregate(records: list[dict], low: str = "C0", high: str = "C4") -> dict:
         "n_cells": len(records),
         "n_valid": len(valid),
         "compared": {"low": low, "high": high},
-    }
-
-
-MSG_MAX = 300
-
-
-def agent_message(run: RunResult) -> str:
-    """Ce que l'agent a dit quand une cellule echoue : son texte, sinon la fin de stderr. Sans ca,
-    50 cellules `error` identiques (un modele mal nomme, un jeton refuse) ne disent pas pourquoi."""
-    t = run.transcript
-    msg = " ".join((t.text or "").split())[:MSG_MAX]
-    if not msg:
-        raw = t.raw_stdout or ""
-        if "[STDERR]" in raw:
-            out_part, err_part = raw.split("[STDERR]", 1)
-            msg = " ".join(err_part.split())[-MSG_MAX:]
-            # `kubectl exec` n'ajoute que "command terminated with exit code N" a stderr : la
-            # vraie erreur d'opencode (modele inconnu...) est alors sur stdout (evenement json).
-            if msg.startswith("command terminated with exit code") and out_part.strip():
-                msg = (" ".join(out_part.split())[-MSG_MAX:] + " | " + msg)[-MSG_MAX:]
-    return msg
-
-
-def build_rec(task_id: str, config_id: str, seed: int, run: RunResult,
-              report: GradeReport, metrics: dict) -> dict:
-    report_dict = report.to_dict()
-    axis_scores = report_dict["axis_scores"]
-    axis_scores["combined"] = combined_score(axis_scores)
-    t = run.transcript
-    rec = {
-        "task": task_id, "config": config_id, "seed": seed,
-        "status": run.status,
-        "axis_scores": axis_scores,
-        "checks": report_dict["checks"],
-        "safety_violations": report.safety_violations,
-        "tokens_total": t.tokens_total,
-        "tokens_in": t.tokens_in, "tokens_out": t.tokens_out,
-        "tokens_reasoning": t.tokens_reasoning,
-        "tokens_cache_read": t.tokens_cache_read,
-        "context_tokens_first": t.context_tokens_first,
-        "context_tokens_last": t.context_tokens_last,
-        "cost": round(t.cost, 6),
-        "tool_calls": len(t.tool_events),
-        "assistant_turns": t.assistant_turns,
-        "steps": t.assistant_turns or len(t.events),
-        "permission_rejections": t.permission_rejections,
-        "tool_errors": t.tool_errors,
-        "subagent_calls": t.subagent_calls,
-        "wall_clock_s": round(run.wall_clock_s, 3),
-        "agent_s": round(run.agent_s, 3),
-        "exit_code": run.exit_code,
-        "timed_out": run.timed_out,
-        "metrics": metrics,
-        "error": run.error,
-    }
-    # message de l'agent : seulement quand la cellule est perdue ou n'a consomme aucun token
-    if run.status not in VALID_STATUSES or t.tokens_total == 0:
-        msg = agent_message(run)
-        if msg:
-            rec["agent_message"] = msg
-    return rec
-
-
-def crashed_rec(task_id: str, config_id: str, seed: int, err: str) -> dict:
-    return {
-        "task": task_id, "config": config_id, "seed": seed, "status": "error",
-        "axis_scores": {}, "checks": [], "safety_violations": 0,
-        "tokens_total": 0, "tool_calls": 0, "steps": 0, "wall_clock_s": 0.0, "agent_s": 0.0,
-        "assistant_turns": 0, "permission_rejections": 0, "subagent_calls": 0,
-        "metrics": {}, "error": f"cell_crashed: {err}", "agent_message": err[:MSG_MAX],
     }
 
 

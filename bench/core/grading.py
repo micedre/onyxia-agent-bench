@@ -1,8 +1,8 @@
 """Helpers de notation reutilisables (offline : fichiers produits + transcript).
 
-Un `grade(ctx)` de task renvoie une liste de `Check`. `ctx` (voir runner.GradeContext)
-expose : workspace (Path), transcript (Transcript), files_changed (list[str]),
-run (RunResult), metrics (dict a remplir librement), task (TaskSpec).
+Un `grade(ctx)` de tache renvoie une liste de `Check`. `ctx` (schema.GradeContext) expose :
+workspace (Path), transcript (Transcript), files_changed (list[str]), metrics (dict a remplir
+librement, recopie dans le rapport).
 
 Principes :
 - Les checks sur "le code produit" ne regardent que les LIVRABLES : fichiers visibles par git,

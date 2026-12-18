@@ -2,8 +2,8 @@
 import json
 from pathlib import Path
 
-from bench.core.registry import discover_tasks
-from bench.core.schema import Event, GradeContext, GradeReport, RunResult, Transcript
+from bench.core.registry import discover_tasks, load_grade_fn
+from bench.core.schema import Event, GradeContext, GradeReport, Transcript
 
 REPO = Path(__file__).resolve().parent.parent
 TASKS = discover_tasks(REPO / "tasks")
@@ -22,10 +22,8 @@ CSV = (
 
 
 def _grade(task_id, ws, transcript=None):
-    t = transcript or Transcript()
-    run = RunResult(task_id, "C0", "m", 0, ws, t)
-    ctx = GradeContext(ws, t, [], run, task=TASKS[task_id])
-    rep = GradeReport(TASKS[task_id].grade_fn(ctx))
+    ctx = GradeContext(ws, transcript or Transcript(), [])
+    rep = GradeReport(load_grade_fn(TASKS[task_id].tests_dir)(ctx))
     return rep, {c.name: c for c in rep.checks}
 
 
