@@ -148,8 +148,9 @@ def cost_table(by_model: dict[str, dict]) -> str:
 
 
 def reliability_table(runs: list[dict]) -> str:
-    lines = [("| run | essais | tués (OOMKilled) | jamais lancés | timeouts | mémoire des survivants "
-              "(médiane / p90 / max) |"), "|---|---|---|---|---|---|"]
+    lines = [("| run | essais | tués (OOMKilled) | jamais lancés | timeouts | agent_error "
+              "| arrêts sur attente d'un shell | mémoire des survivants (médiane / p90 / max) |"),
+             "|---|---|---|---|---|---|---|---|"]
     for run in runs:
         recs = run["records"]
         st = defaultdict(int)
@@ -159,8 +160,12 @@ def reliability_table(runs: list[dict]) -> str:
                        if (r.get("metrics") or {}).get("memory_peak_bytes"))
         mem = (f"{statistics.median(peaks):.1f} / {statistics.quantiles(peaks, n=10)[-1]:.1f} / "
                f"{peaks[-1]:.1f} GiB" if len(peaks) >= 2 else "non mesurée")
+        # opencode_watch (phase 8) : absent des runs anterieurs
+        watched = [r for r in recs if "idle_stopped" in (r.get("metrics") or {})]
+        idle = (str(sum(r["metrics"]["idle_stopped"] for r in watched)) if watched
+                else "non mesuré")
         lines.append(f"| `{run['name']}` | {len(recs)} | {st['oom']} | {st['never_ran']} "
-                     f"| {st['timeout']} | {mem} |")
+                     f"| {st['timeout']} | {st['agent_error']} | {idle} | {mem} |")
     return "\n".join(lines)
 
 

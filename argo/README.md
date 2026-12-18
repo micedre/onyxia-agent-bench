@@ -212,6 +212,20 @@ du ServiceAccount `argo-workflows` n'en donne. La campagne ci-dessus n'utilisait
 restants (Jobs, pods, `pods/exec`) ; le Secret du namespace arrive dans l'orchestrateur par
 `envFrom`, résolu par le kubelet sans droit du ServiceAccount.
 
+**Réseau fermé, vérifié le 2026-12-18** (phase 8, `docs/harbor-network-rebaseline-plan.md`) :
+`rbac.yaml` (NetworkPolicies) et le template réappliqués, campagne `phase8-check` (banc à
+`8191d55`, opencode 2.6.1, `onyxia/qwen4-35b-moe`, t03 et t10, C0/C4, 1 seed) :
+- 7 NetworkPolicies, une par pod : les pods agent ne sortent que vers le DNS et les deux IP de la
+  passerelle, les pods verifier nulle part, aucune entrée ; toutes supprimées en fin de workflow ;
+- tentatives des agents : API Kubernetes, Services du namespace, S3 et PyPI échouent (délai
+  dépassé) ; seul l'ingress partagé répond (404 sur `mlflow.lab.sspcloud.fr`, écart accepté) ;
+  aucun accès à GitHub ;
+- la sentinelle a arrêté un agent C4 qui attendait son `mlflow server` en arrière-plan : 300 s
+  après la fin de son tour au lieu du délai de 2 400 s, essai noté 1.0 ;
+- 3/4 essais valides : un agent C0 de t03 a lancé quatre `mlflow server` sans les arrêter et
+  dépassé les 8 GiB du pod (`oom`, hors moyennes) ;
+- ni Secret ni clé dans les pods ; la clé n'apparaît dans aucun des 169 fichiers de l'archive.
+
 **Deux erreurs que seul le vrai cluster a montrées**, utiles si vous modifiez le template : un
 paramètre `{{...}}` ne peut pas figurer dans une quantité (`resources`, `sizeLimit`), Argo la valide
 avant de substituer ; et un Role contenant `workflowtaskresults` ne peut pas être créé par un

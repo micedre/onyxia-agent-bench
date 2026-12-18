@@ -218,7 +218,7 @@ No merge into `main`, and nothing on other namespaces.
 - [x] Step 6 — `websearch` denied in C0 (2026-12-18)
 - [x] Step 7 — background-job hangs stopped (`bench/opencode_watch.py`) (2026-12-18)
 - [x] Step 8 — docs (2026-12-18)
-- [ ] Step 9 — push, re-apply, oracle job + Argo check campaign
+- [x] Step 9 — push, re-apply, oracle job + Argo check campaign (2026-12-18)
 - [ ] Step 10 — campaign (4 models, context, C0/C4, 5 seeds)
 - [ ] Step 11 — results (runs, network audit, report, README)
 
@@ -395,3 +395,29 @@ The oracle/nop jobs ran first because they test assumptions the docs and the cam
 - **`argo/README.md`:** a NetworkPolicy per pod, rights, `onExit` cleanup.
 - **Report:** "Reproduire" no longer uses `PYTHONPATH=.`. The parity table can be rebuilt with
   `git show 4f65548^:scripts/harness_parity.py` (tested).
+
+**2026-12-18, step 9 (second half).**
+- **Setup:**
+  - `8191d55` was pushed;
+  - `argo/rbac.yaml` was re-applied (networkpolicies create/get/list/patch/delete; still no Secrets);
+  - `argo/harbor-workflowtemplate.yaml` was re-applied (`onExit` deletes jobs and networkpolicies);
+  - campaign `phase8-check-6plh2`: t03 + t10, C0/C4, 1 seed, `qwen4-35b-moe`, experiment
+    `harbor-phase8-check`. It succeeded in 19 min.
+- **Network:**
+  - 7 policies (4 agent: DNS 169.254.25.10 + kube-dns + 192.168.253.151/.152; 3 verifier: no
+    egress); all `Ingress`+`Egress`, attached to their Job, none left.
+  - Audit (`scripts/network_audit.py`, new): the k8s API, the namespace Services, S3 and PyPI all
+    failed (timeouts). The only answers came from the shared ingress (404 on
+    `mlflow.lab.sspcloud.fr`, the accepted gap). No GitHub attempt; 3 commands refused by the C4
+    permissions.
+- **Watchdog in production:** t03 C4 started `uv run mlflow server` in the background and ended
+  its turn at 712 s; it was stopped at +300 s (SIGINT, opencode rc 130). Outcome `ok`, combined
+  1.0, `agent_s` 1022 s instead of a 2,400 s timeout.
+- **3/4 valid.** t03 C0 was OOMKilled at 11 min (8 GiB cap): the agent started `mlflow server`
+  four times (only one `pkill`) and then trained. These are its own processes (~1 GiB per server,
+  see the report), not opencode. Status `oom`, excluded.
+  - Possibly more frequent now that the namespace MLflow is out of reach: watch it in the campaign.
+- **Leak checks:** no Secret, no key in pod specs (env: git identity only, SA `default`). The key
+  appears in none of the 169 archive files. No websearch exit.
+- `scripts/rebaseline_report.py`: the reliability table gains `agent_error` and "arrêts sur
+  attente d'un shell" (shown as "non mesuré" for runs from before the watchdog).
