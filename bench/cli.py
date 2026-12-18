@@ -77,8 +77,7 @@ def cmd_job(args) -> None:
     name = args.name or dt.datetime.now(dt.UTC).strftime(f"{args.agent}-%Y%m%d-%H%M%S")
     kwargs: dict = {}
     if args.sandbox == "k8s":
-        kwargs = {"cpu_request": args.cpu_request, "mem_request": args.mem_request,
-                  "cpu_limit": args.cpu_limit, "mem_limit": args.mem_limit}
+        kwargs = {"cpu_request": args.cpu_request, "mem_request": args.mem_request}
         if args.namespace:
             kwargs["namespace"] = args.namespace
         if args.trial_image:
@@ -86,7 +85,8 @@ def cmd_job(args) -> None:
     jobs = build_jobs(name=name, agent=args.agent, model=model, configs=configs, tasks=tasks,
                       tasks_dir=tasks_dir, seeds=args.seeds, workers=args.workers,
                       sandbox=args.sandbox, jobs_dir=Path(args.jobs_dir).resolve(),
-                      sandbox_kwargs=kwargs)
+                      sandbox_kwargs=kwargs, override_cpus=args.override_cpus,
+                      override_memory_mb=args.override_memory_mb)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     for cfg in jobs:
@@ -184,10 +184,14 @@ def build_parser() -> argparse.ArgumentParser:
     pj.add_argument("--workers", type=int, default=4, help="essais simultanes")
     pj.add_argument("--sandbox", choices=["k8s", "local"], default="k8s")
     pj.add_argument("--namespace", default=None)
-    pj.add_argument("--cpu-request", default="500m")
-    pj.add_argument("--mem-request", default="2Gi")
-    pj.add_argument("--cpu-limit", default="2")
-    pj.add_argument("--mem-limit", default="8Gi")
+    pj.add_argument("--override-cpus", type=float, default=None,
+                    help="plafond CPU des pods d'essai, toutes taches (defaut : `cpus` de la "
+                         "tache, sinon 2)")
+    pj.add_argument("--override-memory-mb", type=int, default=None,
+                    help="plafond memoire (Mi) des pods d'essai, toutes taches (defaut : "
+                         "`memory_mb` de la tache, sinon 8Gi)")
+    pj.add_argument("--cpu-request", default="500m", help="CPU demande (plancher, k8s)")
+    pj.add_argument("--mem-request", default="2Gi", help="memoire demandee (plancher, k8s)")
     pj.add_argument("--trial-image", default=None,
                     help="image des pods d'essai (k8s) ; defaut : celle de chaque task.toml")
     pj.add_argument("--name", default=None, help="nom du job (et run_id k8s) ; unique")

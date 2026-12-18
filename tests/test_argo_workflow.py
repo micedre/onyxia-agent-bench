@@ -117,7 +117,7 @@ FAKE = "#!/bin/bash\necho \"--- $(basename \"$0\") $*\" >> \"$TRACE\"\nexit 0\n"
 BASE_ENV = {
     "AGENT": "opencode", "MODEL": "", "SUITE": "context", "TASKS": "", "CONFIGS": "C0,C4",
     "SEEDS": "5", "WORKERS": "4", "MAX_FAILURES": "10", "TRIAL_MEM_REQUEST": "2Gi",
-    "TRIAL_MEM_LIMIT": "8Gi", "TRIAL_CPU_REQUEST": "500m", "TRIAL_CPU_LIMIT": "2",
+    "TRIAL_MEMORY_MB": "", "TRIAL_CPU_REQUEST": "500m", "TRIAL_CPUS": "",
     "TRIAL_IMAGE": "", "EXPERIMENT": "exp", "RUN_NAME": "", "MLFLOW": "true",
     "REPO_URL": "https://github.com/micedre/onyxia-agent-bench", "REPO_REF": "main",
     "SECRET_NAME": "onyxia-agent-bench", "WORKFLOW_NAME": "onyxia-agent-bench-abcde",
@@ -155,7 +155,9 @@ def run_script(tmp_path):
     ({"MLFLOW": "yes"}, "mlflow 'yes' invalide"),
     ({"SEEDS": "0"}, "seeds"), ({"SEEDS": "abc"}, "seeds"), ({"WORKERS": "-1"}, "workers"),
     ({"MAX_FAILURES": "x"}, "max_consecutive_failures"),
-    ({"TRIAL_MEM_LIMIT": "8G"}, "trial_mem_limit"), ({"TRIAL_CPU_REQUEST": "1;id"}, "trial_cpu_request"),
+    ({"TRIAL_MEMORY_MB": "8Gi"}, "trial_memory_mb"), ({"TRIAL_MEMORY_MB": "0"}, "trial_memory_mb"),
+    ({"TRIAL_CPUS": "500m"}, "trial_cpus"), ({"TRIAL_CPUS": "2;id"}, "trial_cpus"),
+    ({"TRIAL_CPU_REQUEST": "1;id"}, "trial_cpu_request"),
     ({"TRIAL_IMAGE": "img; id"}, "trial_image"),
     ({"CONFIGS": "C0;C9"}, "configs"), ({"CONFIGS": "C5"}, "configs"),
     ({"TASKS": "t1; rm -rf /"}, "tasks"), ({"TASKS": "a b"}, "tasks"),
@@ -178,3 +180,16 @@ def test_bad_parameters_stop_before_anything_runs(run_script, overrides, needle)
 def test_hostile_values_never_reach_a_shell(run_script):
     r, trace, tmp = run_script(TASKS="x; touch PWNED")
     assert r.returncode == 1 and not (tmp / "PWNED").exists() and trace == ""
+
+
+@pytest.mark.parametrize("cpus, memory_mb, expected", [
+    ("", "", []),
+    ("1.5", "12288", ["--override-cpus 1.5", "--override-memory-mb 12288"]),
+])
+def test_trial_resources_reach_bench_job(run_script, cpus, memory_mb, expected):
+    """Planchers toujours passes ; plafonds (overrides Harbor) seulement s'ils sont donnes :
+    sinon, `cpus`/`memory_mb` de la tache ou les valeurs par defaut du sandbox."""
+    _, trace, _ = run_script(TRIAL_CPUS=cpus, TRIAL_MEMORY_MB=memory_mb, MLFLOW="false")
+    (job,) = [line for line in trace.splitlines() if " -m bench job " in line]
+    assert "--mem-request 2Gi --cpu-request 500m" in job
+    assert all(e in job for e in expected) and (expected or "--override" not in job)

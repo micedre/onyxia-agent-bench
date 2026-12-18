@@ -34,12 +34,16 @@ l'agent, envoyé par stdin à `kubectl exec` ; le verifier ne les reçoit jamais
 de workflow supprime les Jobs de la campagne entière (label `bench/campaign`), jamais ceux d'une
 autre campagne.
 
-Ressources des pods d'essai : `trial_mem_request`/`trial_mem_limit` (2Gi/8Gi) et
-`trial_cpu_request`/`trial_cpu_limit` (500m/2). Les agents tués (`OOMKilled`) de la phase 6
+Ressources des pods d'essai, à la manière de Harbor : le **plafond** est `cpus`/`memory_mb` du
+`task.toml` (aucune tâche n'en déclare aujourd'hui), ou `trial_cpus`/`trial_memory_mb` pour toutes
+les tâches (`override_cpus`/`override_memory_mb` du job), sinon 2 CPU / 8Gi. La **requête** est un
+plancher, `trial_cpu_request`/`trial_mem_request` (500m/2Gi), ramené au plafond s'il le dépasse :
+pod *Burstable*. Les agents tués (`OOMKilled`) de la phase 6
 venaient d'opencode 1.18.29, qui grossit de 20 à 60 MiB/s tant que le modèle n'a pas fini de
 répondre ; un plafond de 16Gi n'y changeait rien (cf. `docs/harbor-rebaseline-report.md`,
-« Fiabilité »). Avec requests = limits pour la mémoire ET le CPU, le pod est *Guaranteed* (ce
-réglage réserve toute la limite sur le nœud).
+« Fiabilité »). Pod *Guaranteed* (toute la limite réservée sur le nœud) : `harbor run` lancé à la
+main avec `--cpus guarantee --memory guarantee` fait de la valeur (tâche ou override) la requête
+ET le plafond.
 
 `trial_image` remplace l'image des pods d'essai (agent et verifier) donnée par chaque
 `task.toml`, par exemple pour comparer deux versions d'opencode ; l'image utilisée est

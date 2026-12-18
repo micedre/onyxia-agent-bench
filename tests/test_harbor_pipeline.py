@@ -108,14 +108,31 @@ def test_job_config_is_complete():
                                           (["--trial-image", "example.org/img:2"],
                                            "example.org/img:2")])
 def test_bench_job_passes_resources_and_trial_image(tmp_path, extra, image):
-    """`bench job` (k8s) : 2Gi/8Gi par defaut, et --trial-image va au sandbox (option `image`)."""
+    """`bench job` (k8s) : planchers 500m/2Gi par defaut, aucun plafond impose (celui de la
+    tache ou du sandbox), et --trial-image va au sandbox (option `image`)."""
     from bench.cli import main
     main(["job", "--suite", "context", "--seeds", "1", "--name", "camp", "--namespace", "ns",
           "--out", str(tmp_path), "--ingest-dir", "", *extra])
     cfg = yaml.safe_load((tmp_path / "camp.yaml").read_text())
     kwargs = cfg["environment"]["kwargs"]
-    assert kwargs["mem_request"] == "2Gi" and kwargs["mem_limit"] == "8Gi"
+    assert (kwargs["cpu_request"], kwargs["mem_request"]) == ("500m", "2Gi")
+    assert "mem_limit" not in kwargs and "override_memory_mb" not in cfg["environment"]
     assert kwargs.get("image") == image
+
+
+def test_bench_job_overrides_become_harbor_overrides(tmp_path):
+    """--override-cpus / --override-memory-mb -> `environment.override_*` du job (Harbor les
+    applique a chaque tache, le sandbox en fait le plafond)."""
+    from harbor.models.job.config import JobConfig
+
+    from bench.cli import main
+    main(["job", "--suite", "context", "--seeds", "1", "--name", "camp", "--namespace", "ns",
+          "--out", str(tmp_path), "--ingest-dir", "", "--override-cpus", "1.5",
+          "--override-memory-mb", "12288", "--mem-request", "4Gi"])
+    cfg = yaml.safe_load((tmp_path / "camp.yaml").read_text())
+    env = JobConfig.model_validate(cfg).environment
+    assert (env.override_cpus, env.override_memory_mb) == (1.5, 12288)
+    assert env.kwargs["mem_request"] == "4Gi"
 
 
 def test_campaign_end_to_end(tmp_path, fake_env):

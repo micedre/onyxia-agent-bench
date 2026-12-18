@@ -100,8 +100,11 @@ def _slug(text: str) -> str:
 def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: list[TaskSpec],
                tasks_dir: Path, seeds: int, workers: int, sandbox: str = "k8s",
                jobs_dir: Path = Path("jobs"), sandbox_kwargs: dict[str, Any] | None = None,
-               metric: Path | None = None) -> list[dict[str, Any]]:
-    """Configs de job (dicts valides par JobConfig de Harbor), une par modele effectif."""
+               metric: Path | None = None, override_cpus: float | None = None,
+               override_memory_mb: int | None = None) -> list[dict[str, Any]]:
+    """Configs de job (dicts valides par JobConfig de Harbor), une par modele effectif.
+    `override_cpus` / `override_memory_mb` : plafond des pods d'essai pour TOUTES les taches
+    (prime sur `cpus` / `memory_mb` des task.toml, cf. sandbox_k8s._resources)."""
     if agent not in AGENT_CLASSES:
         raise ValueError(f"agent inconnu : {agent} ({', '.join(AGENT_CLASSES)})")
     if sandbox not in SANDBOXES:
@@ -117,6 +120,11 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
         env_kwargs = dict(sandbox_kwargs or {})
         if sandbox == "k8s":
             env_kwargs.update({"run_id": job_name, "campaign": name})
+        environment: dict[str, Any] = {"import_path": SANDBOXES[sandbox], "kwargs": env_kwargs}
+        if override_cpus is not None:
+            environment["override_cpus"] = override_cpus
+        if override_memory_mb is not None:
+            environment["override_memory_mb"] = override_memory_mb
         cfg = {
             "job_name": job_name, "jobs_dir": str(jobs_dir),
             "n_samples": seeds, "n_concurrent_trials": workers,
@@ -125,7 +133,7 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
             "environment_build_timeout_multiplier": 3.0,
             "retry": {"max_retries": 1, "include_exceptions": ["EnvironmentStartTimeoutError"]},
             "override_error_policy": BENCH_ERROR_POLICY,
-            "environment": {"import_path": SANDBOXES[sandbox], "kwargs": env_kwargs},
+            "environment": environment,
             "agents": [{"import_path": AGENT_CLASSES[agent], "model_name": effective,
                         "env": agent_env(agent_keys(agent, effective)),
                         "kwargs": {"bench_config": c}} for c in configs],

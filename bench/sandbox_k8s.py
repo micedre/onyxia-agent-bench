@@ -47,6 +47,7 @@ from harbor.environments.capabilities import (
     EnvironmentResourceCapabilities,
 )
 from harbor.environments.options import EnvironmentOptions
+from harbor.models.trial.config import ResourceMode
 from harbor.trial.errors import EnvironmentStartTimeoutError
 from pydantic import Field
 
@@ -128,10 +129,38 @@ class OnyxiaK8sOptions(EnvironmentOptions):
     # observe ~1,8 Gi : placement sur un noeud qui les a), 8Gi de plafond. Le plafond ne
     # reserve rien sur le noeud tant que requests < limits ; le pod verifier, qui a les memes
     # ressources, ne demarre qu'apres la suppression du pod agent.
-    cpu_request: str = "500m"
-    mem_request: str = "2Gi"
-    cpu_limit: str = "2"
-    mem_limit: str = "8Gi"
+    #
+    # Ressources a la Harbor (cf. `_resources`) : `cpus`/`memory_mb` de la tache, ou
+    # `override_cpus`/`override_memory_mb` du job, donnent le PLAFOND ; sans valeur, ceux-ci.
+    # La requete est un PLANCHER (pod Burstable), ramene au plafond s'il le depasse.
+    cpu_request: str = Field(default="500m", description="CPU demande (plancher).")
+    mem_request: str = Field(default="2Gi", description="Memoire demandee (plancher).")
+    cpu_limit: str = Field(default="2", description="Plafond CPU sans valeur de tache/job.")
+    mem_limit: str = Field(default="8Gi", description="Plafond memoire sans valeur de tache/job.")
+
+
+_MEM_UNITS = {"": 1, "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12,
+              "Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40}
+
+
+def cpu_millis(quantity: str) -> int:
+    """Quantite CPU Kubernetes ("500m", "2", "1.5") -> millicoeurs."""
+    q = str(quantity)
+    return int(q[:-1]) if q.endswith("m") else round(float(q) * 1000)
+
+
+def mem_bytes(quantity: str) -> int:
+    """Quantite memoire Kubernetes ("2Gi", "4096Mi", "1G") -> octets."""
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)(Ki|Mi|Gi|Ti|k|M|G|T)?", str(quantity))
+    if not m:
+        raise ValueError(f"quantite memoire invalide : {quantity!r}")
+    return int(float(m.group(1)) * _MEM_UNITS[m.group(2) or ""])
+
+
+def cpu_quantity(cpus: float) -> str:
+    """`cpus` de Harbor (coeurs, fractionnaires admis) -> quantite Kubernetes."""
+    millis = round(float(cpus) * 1000)
+    return str(millis // 1000) if millis % 1000 == 0 else f"{millis}m"
 
 
 def sanitize_label(s: str) -> str:
@@ -315,7 +344,36 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
 
     @classmethod
     def resource_capabilities(cls) -> EnvironmentResourceCapabilities:
-        return EnvironmentResourceCapabilities()
+        return EnvironmentResourceCapabilities(cpu_limit=True, cpu_request=True,
+                                               memory_limit=True, memory_request=True,
+                                               fractional_cpus=True)
+
+    def _resources(self) -> dict[str, dict[str, str]]:
+        """Requetes et plafonds du conteneur, d'apres la politique de ressources de Harbor.
+
+        Mode `auto` (defaut) = `limit` : la valeur de la tache (`cpus`, `memory_mb`) ou du job
+        (`override_*`) est le PLAFOND, et la requete reste le plancher du sandbox (ramene au
+        plafond s'il le depasse) - pod Burstable. `request` : la valeur est la requete (le
+        plafond par defaut monte jusqu'a elle si besoin). `guarantee` : requete = plafond =
+        valeur (pod Guaranteed si CPU et memoire le sont). Sans valeur ou en mode `ignore` :
+        plancher et plafond par defaut du sandbox."""
+        opts = self._opts
+        out: dict[str, dict[str, str]] = {"requests": {}, "limits": {}}
+        for res, floor, default_limit, to_quantity, size in (
+                ("cpu", opts.cpu_request, opts.cpu_limit, cpu_quantity, cpu_millis),
+                ("memory", opts.mem_request, opts.mem_limit, lambda mb: f"{mb}Mi", mem_bytes)):
+            limit_value = self._resource_limit_value(res, auto_mode=ResourceMode.LIMIT)
+            request_value = self._resource_request_value(res, auto_mode=ResourceMode.LIMIT)
+            limit = to_quantity(limit_value) if limit_value is not None else default_limit
+            request = to_quantity(request_value) if request_value is not None else floor
+            if size(request) > size(limit):
+                if request_value is None:
+                    request = limit         # plancher au-dessus d'un petit plafond de tache
+                else:
+                    limit = request         # requete explicite au-dessus du plafond par defaut
+            out["requests"][res] = request
+            out["limits"][res] = limit
+        return out
 
     def _validate_definition(self):
         if not self.task_env_config.docker_image:
@@ -368,10 +426,7 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
             "image": self.image,
             "command": ["sleep", str(opts.max_lifetime_sec)],
             "env": [{"name": k, "value": v} for k, v in GIT_IDENTITY_ENV.items()],
-            "resources": {
-                "requests": {"cpu": opts.cpu_request, "memory": opts.mem_request},
-                "limits": {"cpu": opts.cpu_limit, "memory": opts.mem_limit},
-            },
+            "resources": self._resources(),
             "volumeMounts": [{"name": self._volume_name(p), "mountPath": p}
                              for p in EMPTYDIR_MOUNTS],
         }

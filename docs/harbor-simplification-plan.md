@@ -278,7 +278,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - [x] Step 2 — restructure into `bench/` + `bench/core/` (2026-12-18)
 - [x] Step 3 — installable package, plugin by name (2026-12-18)
 - [x] Step 4 — agent keys through Harbor (no k8s Secret, no `redact.py`) (2026-12-18)
-- [ ] Step 5 — Harbor-native resources with a request floor
+- [x] Step 5 — Harbor-native resources with a request floor (2026-12-18)
 - [ ] Step 6 — minimal tasks (job artifacts, no role markers, no `.harborignore`, `bench task new|sync`)
 - [ ] Step 7 — reference solutions as Harbor oracles
 - [ ] Step 8 — opencode 2.x only
@@ -340,4 +340,15 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
   two ways: a `sitecustomize` that disables `Trial._scrub_jobs_dir` makes it find the raw key, and
   removing `agents[].env` from jobgen leaves nothing redacted.
 - `README.md` still describes the Secret: rewritten in step 12. `argo/README.md` is already updated.
+
+**2026-12-18, step 5.**
+- `OnyxiaK8sEnvironment._resources()` uses `_resource_limit_value` / `_resource_request_value`
+  with `auto_mode=LIMIT`; the sandbox kwargs `cpu_limit` / `mem_limit` are the default limit,
+  `cpu_request` / `mem_request` the floor.
+- Explicit request above the default limit (`--memory request`): the limit rises to the request
+  (k8s rejects request > limit).
+- `bench job --override-cpus/--override-memory-mb` -> `environment.override_*`. Argo:
+  `trial_cpus` / `trial_memory_mb`, empty = default.
+- Tested through `EnvironmentFactory.create_environment_from_config`, exactly as a trial does.
+  No task declares `cpus` / `memory_mb` today: default pods are unchanged (500m/2Gi -> 2/8Gi).
 

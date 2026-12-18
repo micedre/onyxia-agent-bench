@@ -86,11 +86,62 @@ def test_trial_pods_get_no_api_token_nor_service_variables(tmp_path, role, sessi
     assert spec["enableServiceLinks"] is False
 
 
-def test_default_resources_are_2gi_requested_8gi_limit(tmp_path):
-    """8Gi : 16Gi n'evitait pas les OOM d'opencode 1.18.29 (phase 6) et surchargeait les noeuds."""
-    res = _container(_env(tmp_path, role="agent"))["resources"]
-    assert res == {"requests": {"cpu": "500m", "memory": "2Gi"},
-                   "limits": {"cpu": "2", "memory": "8Gi"}}
+def _resources_via_harbor(tmp_path: Path, *, task: dict | None = None, **job_env) -> dict:
+    """Ressources du pod pour une tache (`cpus`, `memory_mb`) et l'`environment` d'un job
+    (`override_*`, `*_enforcement_policy`), en passant par la fabrique de Harbor - comme un
+    essai."""
+    from harbor.environments.factory import EnvironmentFactory
+    from harbor.models.trial.config import EnvironmentConfig as TrialEnvironmentConfig
+    trial = tmp_path / "trial"
+    trial.mkdir(exist_ok=True)
+    env = EnvironmentFactory.create_environment_from_config(
+        TrialEnvironmentConfig(import_path="bench.sandbox_k8s:OnyxiaK8sEnvironment",
+                               kwargs={"namespace": "ns", "run_id": "run 1"}, **job_env),
+        environment_dir=tmp_path, environment_name="t", session_id="t__abc__env",
+        trial_paths=TrialPaths(trial),
+        task_env_config=EnvironmentConfig(docker_image=IMAGE, workdir="/tmp/bench-cell",
+                                          **(task or {})))
+    return _container(env)["resources"]
+
+
+def _res(cpu_req, mem_req, cpu_lim, mem_lim) -> dict:
+    return {"requests": {"cpu": cpu_req, "memory": mem_req},
+            "limits": {"cpu": cpu_lim, "memory": mem_lim}}
+
+
+@pytest.mark.parametrize("task, job_env, expected", [
+    # sans valeur : 2Gi demandes, 8Gi de plafond (16Gi n'evitait pas les OOM d'opencode 1.18.29,
+    # phase 6, et surchargeait les noeuds)
+    (None, {}, _res("500m", "2Gi", "2", "8Gi")),
+    # valeur de la tache = plafond ; la requete reste le plancher (Burstable)
+    ({"cpus": 4, "memory_mb": 16384}, {}, _res("500m", "2Gi", "4", "16384Mi")),
+    # petit plafond de tache : le plancher y est ramene
+    ({"cpus": 0.25, "memory_mb": 1024}, {}, _res("250m", "1024Mi", "250m", "1024Mi")),
+    # override du job (--override-cpus / --override-memory-mb) : prime sur la tache
+    ({"cpus": 4, "memory_mb": 16384}, {"override_cpus": 1.5, "override_memory_mb": 12288},
+     _res("500m", "2Gi", "1500m", "12288Mi")),
+    # `harbor run --memory request` : la valeur est la requete, le plafond monte jusqu'a elle
+    ({"memory_mb": 12288}, {"memory_enforcement_policy": "request"},
+     _res("500m", "12288Mi", "2", "12288Mi")),
+    # `--cpus guarantee --memory guarantee` : requete = plafond = valeur (Guaranteed)
+    ({"cpus": 2, "memory_mb": 4096},
+     {"cpu_enforcement_policy": "guarantee", "memory_enforcement_policy": "guarantee"},
+     _res("2", "4096Mi", "2", "4096Mi")),
+    # `ignore` : valeurs de la tache ignorees
+    ({"cpus": 4, "memory_mb": 16384},
+     {"cpu_enforcement_policy": "ignore", "memory_enforcement_policy": "ignore"},
+     _res("500m", "2Gi", "2", "8Gi")),
+], ids=["default", "task", "small-task", "override", "request", "guarantee", "ignore"])
+def test_resources_follow_harbor_policy_with_a_request_floor(tmp_path, task, job_env, expected):
+    assert _resources_via_harbor(tmp_path, task=task, **job_env) == expected
+
+
+def test_quantity_helpers():
+    assert [sk.cpu_millis(q) for q in ("500m", "2", "1.5")] == [500, 2000, 1500]
+    assert sk.mem_bytes("2Gi") == sk.mem_bytes("2048Mi") == 2 * 2**30
+    assert [sk.cpu_quantity(c) for c in (0.5, 2, 1.25)] == ["500m", "2", "1250m"]
+    with pytest.raises(ValueError):
+        sk.mem_bytes("8G;")
 
 
 @pytest.mark.parametrize("role, session", [("agent", "t__abc__env"),
