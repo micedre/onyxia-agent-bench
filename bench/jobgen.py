@@ -10,8 +10,8 @@ ce qu'il ne faut pas oublier a la main :
 * metrique `tasks/metric.py` (moyenne par axe sur les essais valides qui le mesurent) ;
 * artefacts (`JOB_ARTIFACTS` : workspace et sortie brute de l'agent, restaures dans le verifier) :
   declares ici une fois pour toutes plutot que dans chaque task.toml ;
-* `run_id` du sandbox = nom du job : unique par job (le menage du preflight en depend, cf.
-  sandbox_k8s) ;
+* `campaign` du sandbox k8s = nom de la campagne, commun a ses jobs (t11 en a un a part) : label
+  du menage de fin de workflow Argo ;
 * cles de l'agent en gabarits `${NOM}` (`agents[].env`) : Harbor les resout sur l'hote au
   lancement (variable absente -> arret avant tout pod), ne les injecte que dans les exec de
   l'agent (jamais dans le verifier), n'enregistre que les gabarits dans config.json, et masque
@@ -125,7 +125,7 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
         job_name = name if effective == model else f"{name}--{_slug(effective)}"
         env_kwargs = dict(sandbox_kwargs or {})
         if sandbox == "k8s":
-            env_kwargs.update({"run_id": job_name, "campaign": name})
+            env_kwargs["campaign"] = name
         environment: dict[str, Any] = {"import_path": SANDBOXES[sandbox], "kwargs": env_kwargs}
         if override_cpus is not None:
             environment["override_cpus"] = override_cpus

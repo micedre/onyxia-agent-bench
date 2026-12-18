@@ -96,7 +96,7 @@ LABEL_RUN_ID = "bench/run-id"
 LABEL_ROLE = "bench/role"
 LABEL_SESSION = "bench/session"
 # Campagne : tous les jobs Harbor d'un meme `bench job` (t11 part dans un job a part, avec son
-# propre run_id). Sert au menage de fin de workflow Argo (argo/harbor-workflowtemplate.yaml).
+# propre bench/run-id). Sert au menage de fin de workflow Argo (argo/harbor-workflowtemplate.yaml).
 LABEL_CAMPAIGN = "bench/campaign"
 
 # Dossiers que Harbor (ou nos scripts) ecrit hors du workspace : emptyDir monte a cet endroit.
@@ -110,9 +110,8 @@ class OnyxiaK8sOptions(EnvironmentOptions):
 
     namespace: str | None = Field(
         default=None, description="Namespace k8s (defaut : celui du compte de service).")
-    run_id: str = Field(default="harbor", description="Valeur du label bench/run-id.")
-    campaign: str | None = Field(default=None,
-                                 description="Valeur du label bench/campaign (defaut : run_id).")
+    campaign: str | None = Field(
+        default=None, description="Valeur du label bench/campaign (defaut : nom du job).")
     # Tirage a froid de l'image sur un noeud neuf : ~2 min 25 s (phase 0), > 3 min (phase 4),
     # > 18 min sur deux noeuds (phase 6 : 6 essais perdus sur 50). Doit rester sous le delai de
     # demarrage de Harbor (build_timeout_sec x environment_build_timeout_multiplier : 1800 s
@@ -261,26 +260,6 @@ def detect_namespace(explicit: str | None) -> str | None:
         return None
 
 
-def campaign_label(opts: OnyxiaK8sOptions) -> str:
-    return sanitize_label(opts.campaign or opts.run_id)
-
-
-def run_selector(run_id: str) -> str:
-    """Jobs de CE sandbox pour CE run : jamais ceux d'un autre run ni de l'ancien harnais (qui
-    n'ont pas le label bench/role), meme s'ils partagent le namespace."""
-    return (f"{LABEL_APP}={APP_VALUE},{LABEL_RUN_ID}={sanitize_label(run_id)},"
-            f"{LABEL_ROLE}")
-
-
-def sweep_run_jobs(namespace: str, run_id: str, *, timeout_sec: int = 90) -> None:
-    """Supprime les Jobs restes d'une execution interrompue de ce run (`harbor job resume`
-    relance avec le meme run_id). Pas de menage global : d'autres runs peuvent tourner a cote."""
-    subprocess.run(["kubectl", "delete", "jobs", "-n", namespace, "-l", run_selector(run_id),
-                    "--ignore-not-found=true", "--cascade=foreground", "--wait=true",
-                    f"--timeout={timeout_sec}s"],
-                   capture_output=True, text=True, timeout=timeout_sec + 15, check=False)
-
-
 def k8s_job_name(session_id: str) -> str:
     """Nom DNS-1123 (<= 52 car., le controleur Job suffixe le nom du pod) et stable pour une
     session donnee ; le hash evite les collisions apres troncature."""
@@ -386,11 +365,19 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         """Image des pods de cet essai : l'option `image` si donnee, sinon celle de la tache."""
         return self._opts.image or self.task_env_config.docker_image or ""
 
+    @property
+    def run_label(self) -> str:
+        """Label bench/run-id : le dossier du job Harbor (`<jobs>/<job>/<essai>`), unique par job
+        et repris tel quel par `harbor job resume`."""
+        return sanitize_label(self.trial_paths.trial_dir.parent.name)
+
     @classmethod
     def preflight(cls, kwargs: dict[str, Any] | None = None) -> None:
-        """Avant la mise en file des trials : kubectl, namespace, droits, puis menage des Jobs
-        laisses par une execution interrompue de CE run. (Les cles de l'agent sont resolues par
-        Harbor au lancement du job : une variable absente l'arrete avant tout pod.)"""
+        """Avant la mise en file des trials : kubectl, namespace, droits. (Les cles de l'agent
+        sont resolues par Harbor au lancement du job : une variable absente l'arrete avant tout
+        pod.) Un Job reste d'une execution interrompue est remplace au demarrage de la meme
+        session (`start` supprime d'abord le sien) ; les autres expirent
+        (`activeDeadlineSeconds`), ou partent avec le menage de la campagne (Argo)."""
         super().preflight(kwargs)
         if not shutil.which("kubectl"):
             raise SystemExit("kubectl introuvable dans le PATH")
@@ -410,17 +397,16 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
             if r.stdout.strip() != "yes":
                 raise SystemExit(f"droits k8s insuffisants : `{' '.join(argv[1:])}` "
                                  f"-> {r.stdout.strip() or r.stderr.strip()}")
-        sweep_run_jobs(ns, opts.run_id)
 
     # ------------------------------------------------------------------ cycle de vie
     def _manifest(self) -> dict:
         opts = self._opts
         labels = {
             LABEL_APP: APP_VALUE,
-            LABEL_RUN_ID: sanitize_label(opts.run_id),
+            LABEL_RUN_ID: self.run_label,
             LABEL_ROLE: self.role,
             LABEL_SESSION: sanitize_label(self.session_id),
-            LABEL_CAMPAIGN: campaign_label(opts),
+            LABEL_CAMPAIGN: sanitize_label(opts.campaign) if opts.campaign else self.run_label,
             "bench/task": sanitize_label(self.environment_name),
         }
         container: dict[str, Any] = {

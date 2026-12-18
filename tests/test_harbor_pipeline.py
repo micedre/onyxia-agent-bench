@@ -81,18 +81,18 @@ def test_job_config_is_complete():
                       seeds=5, workers=4)
     assert chosen and all(t.suite == "context" for t in chosen)
     main = jobs[0]
-    assert main["environment"]["kwargs"]["run_id"] == "camp"
+    # label de campagne (menage Argo) ; le label du job vient du dossier du job (sandbox_k8s)
+    assert main["environment"]["kwargs"] == {"campaign": "camp"}
     assert main["override_error_policy"]["BenchAgentNoOutputError"]["should_grade"] is False
     assert main["retry"] == {"max_retries": 1, "include_exceptions": ["EnvironmentStartTimeoutError"]}
     assert [a["kwargs"]["bench_config"] for a in main["agents"]] == ["C0", "C4"]
-    # une tache qui impose son modele (t11) part dans son propre job, run_id distinct
+    # une tache qui impose son modele (t11) part dans son propre job, meme campagne
     special = [t for t in tasks.values() if t.model]
     assert len(jobs) == 1 + len({t.model for t in special})
     for job in jobs[1:]:
         assert job["job_name"].startswith("camp--") and job["agents"][0]["model_name"] != \
             "onyxia/qwen4-35b-moe"
-        assert job["environment"]["kwargs"]["run_id"] == job["job_name"]
-        assert job["environment"]["kwargs"]["campaign"] == "camp"
+        assert job["environment"]["kwargs"] == {"campaign": "camp"}
     all_ids = sorted(i for j in jobs for i in j["datasets"][0]["task_names"])
     assert all_ids == sorted(tasks)
     with pytest.raises(ValueError, match="inconnues"):

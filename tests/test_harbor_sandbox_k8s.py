@@ -26,14 +26,15 @@ SESSIONS = {"agent": "t__abc__env", "verifier": "t__abc__verifier__trial"}   # n
 
 def _env(tmp_path: Path, *, role: str, session: str | None = None,
          **options) -> OnyxiaK8sEnvironment:
-    """Sandbox d'un role : le role vient du nom de session (aucun marqueur dans la tache)."""
-    trial = tmp_path / "trial"
-    trial.mkdir(exist_ok=True)
+    """Sandbox d'un role : le role vient du nom de session (aucun marqueur dans la tache) ; essai
+    dans le dossier du job « run 1 », comme `<jobs>/<job>/<essai>`."""
+    trial = tmp_path / "run 1" / "t__abc"
+    trial.mkdir(parents=True, exist_ok=True)
     env = OnyxiaK8sEnvironment(
         environment_dir=tmp_path, environment_name="t", session_id=session or SESSIONS[role],
         trial_paths=TrialPaths(trial),
         task_env_config=EnvironmentConfig(docker_image=IMAGE, workdir="/tmp/bench-cell"),
-        namespace="ns", run_id="run 1", **options)
+        namespace="ns", **options)
     assert env.role == role
     return env
 
@@ -83,7 +84,10 @@ def test_manifest_mounts_writable_dirs_and_terminates_fast(tmp_path):
     assert spec["terminationGracePeriodSeconds"] <= 5
     labels = m["metadata"]["labels"]
     assert labels["app"] == "onyxia-agent-bench" and labels["bench/role"] == "agent"
-    assert labels["bench/run-id"] == "run-1"
+    # run-id = dossier du job ; campagne = la sienne si donnee, sinon le job
+    assert labels["bench/run-id"] == labels["bench/campaign"] == "run-1"
+    labels = _env(tmp_path, role="agent", campaign="camp 2")._manifest()["metadata"]["labels"]
+    assert (labels["bench/run-id"], labels["bench/campaign"]) == ("run-1", "camp-2")
 
 
 @pytest.mark.parametrize("role, session", [("agent", "t__abc__env"),
@@ -105,7 +109,7 @@ def _resources_via_harbor(tmp_path: Path, *, task: dict | None = None, **job_env
     trial.mkdir(exist_ok=True)
     env = EnvironmentFactory.create_environment_from_config(
         TrialEnvironmentConfig(import_path="bench.sandbox_k8s:OnyxiaK8sEnvironment",
-                               kwargs={"namespace": "ns", "run_id": "run 1"}, **job_env),
+                               kwargs={"namespace": "ns"}, **job_env),
         environment_dir=tmp_path, environment_name="t", session_id="t__abc__env",
         trial_paths=TrialPaths(trial),
         task_env_config=EnvironmentConfig(docker_image=IMAGE, workdir="/tmp/bench-cell",
@@ -256,10 +260,6 @@ def fake_kubectl(tmp_path, monkeypatch):
     return calls
 
 
-def _opts(**kw) -> sk.OnyxiaK8sOptions:
-    return sk.OnyxiaK8sOptions(namespace="ns", run_id="run 1", **kw)
-
-
 def test_agent_keys_reach_only_the_agent_exec_by_stdin(tmp_path, fake_kubectl):
     """Harbor injecte `agents[].env` par `scoped_exec_env` autour de l'agent (setup + run) : la
     cle part dans le script sur stdin, jamais en argv ni dans le manifeste du pod ; hors de ce
@@ -276,18 +276,15 @@ def test_agent_keys_reach_only_the_agent_exec_by_stdin(tmp_path, fake_kubectl):
     assert key not in __import__("json").dumps(env._manifest())
 
 
-def test_preflight_checks_rights_and_sweeps_only_this_run(fake_kubectl):
-    OnyxiaK8sEnvironment.preflight({"namespace": "ns", "run_id": "run 1"})
+def test_preflight_checks_rights_and_deletes_nothing(fake_kubectl):
+    OnyxiaK8sEnvironment.preflight({"namespace": "ns"})
     calls = [argv for argv, _ in fake_kubectl()]
     checked = {(a[2], a[3], *[x for x in a[4:] if x.startswith("--subresource")])
                for a in calls if a[:2] == ["auth", "can-i"]}
     # sous-ressource par --subresource : `pods/exec` voudrait dire « le pod nomme exec »
     assert checked == {("create", "jobs"), ("delete", "jobs"),
                        ("create", "pods", "--subresource=exec")}
-    (sweep,) = [a for a in calls if a[:2] == ["delete", "jobs"]]
-    selector = sweep[sweep.index("-l") + 1]
-    # jamais un menage global : seulement les Jobs de CE sandbox (bench/role) pour CE run
-    assert selector == "app=onyxia-agent-bench,bench/run-id=run-1,bench/role"
+    assert all(a[:2] == ["auth", "can-i"] for a in calls)     # aucun menage, aucun autre appel
 
 
 def test_verifier_receives_exactly_the_bench_lib(tmp_path, fake_kubectl):
@@ -339,11 +336,12 @@ def test_container_death_is_recorded_before_deletion(tmp_path):
     env._run = fake_run
     current = {"pod": pod(None)}
     asyncio.run(env._record_container_death())
-    assert not (tmp_path / "trial" / "k8s_failure__agent.txt").exists()
+    report = env.trial_paths.trial_dir / "k8s_failure__agent.txt"
+    assert not report.exists()
     current["pod"] = pod({"reason": "OOMKilled", "exitCode": 137,
                           "finishedAt": "2026-12-16T13:23:51Z"})
     asyncio.run(env._record_container_death())
-    text = (tmp_path / "trial" / "k8s_failure__agent.txt").read_text()
+    text = report.read_text()
     assert "reason=OOMKilled exitCode=137" in text and "node=boss15" in text
     assert "qos=Burstable" in text
     assert calls[0][:4] == ["kubectl", "get", "pod", "pod-1"]

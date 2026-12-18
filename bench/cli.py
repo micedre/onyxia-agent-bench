@@ -182,7 +182,8 @@ def build_parser() -> argparse.ArgumentParser:
     pj.add_argument("--mem-request", default="2Gi", help="memoire demandee (plancher, k8s)")
     pj.add_argument("--trial-image", default=None,
                     help="image des pods d'essai (k8s) ; defaut : celle de chaque task.toml")
-    pj.add_argument("--name", default=None, help="nom du job (et run_id k8s) ; unique")
+    pj.add_argument("--name", default=None,
+                    help="nom du job (et label bench/campaign de ses pods k8s) ; unique")
     pj.add_argument("--tasks-dir", default=str(TASKS_DIR))
     pj.add_argument("--jobs-dir", default=str(REPO / "jobs"))
     pj.add_argument("--out", default=str(REPO / "job-configs"))

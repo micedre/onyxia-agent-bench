@@ -283,7 +283,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - [x] Step 7 — reference solutions as Harbor oracles (2026-12-18)
 - [x] Step 8 — opencode 2.x only (2026-12-18)
 - [x] Step 9 — preflight inside `harbor run` (2026-12-18)
-- [ ] Step 10 — lighter sandbox and job generation
+- [x] Step 10 — lighter sandbox and job generation (2026-12-18)
 - [ ] Step 11 — ingest without the legacy record machinery
 - [ ] Step 12 — docs and memory
 
@@ -435,4 +435,15 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
   - FakeLLM's `GET /models` lists `qwen4-35b-moe`, so the e2e tests keep the preflight on; the
     pipeline fixture starts one.
 - Lint: 30 errors (was 34).
+
+**2026-12-18, step 10.**
+- `OnyxiaK8sEnvironment.run_label` = `sanitize_label(trial_paths.trial_dir.parent.name)`, the
+  job folder: unique per job and kept by `harbor job resume`. It becomes the `bench/run-id`
+  label. `bench/campaign` = the `campaign` kwarg if given, else the same job label.
+- Deleted: the `run_id` option, `campaign_label`, `run_selector`, `sweep_run_jobs` and the sweep
+  in `preflight()`, which now only checks kubectl, namespace and rights, and deletes nothing.
+- A Job left by an interrupted execution is replaced when the same session starts, because
+  `start()` deletes its own Job first. The others expire (`activeDeadlineSeconds`) or go with the
+  Argo cleanup by `bench/campaign` (unchanged).
+- `jobgen`: the k8s sandbox kwargs are just `{"campaign": name}`.
 
