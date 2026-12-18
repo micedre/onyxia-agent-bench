@@ -215,7 +215,7 @@ No merge into `main`, and nothing on other namespaces.
 - [x] Step 3 — `bench job` adds the model host (`agents[].extra_allowed_hosts`) (2026-12-18)
 - [x] Step 4 — k8s sandbox enforces it (per-trial NetworkPolicy, fail closed, rbac, Argo cleanup) (2026-12-18)
 - [x] Step 5 — local sandbox declares the capabilities (not isolated, warned) (2026-12-18)
-- [ ] Step 6 — `websearch` denied in C0
+- [x] Step 6 — `websearch` denied in C0 (2026-12-18)
 - [ ] Step 7 — background-job hangs stopped (`bench/opencode_watch.py`)
 - [ ] Step 8 — docs
 - [ ] Step 9 — push, re-apply, oracle job + Argo check campaign
@@ -307,3 +307,7 @@ Harbor's "enforce or reject": it is a debugging sandbox, not a measuring one.
   - `test_harbor_contract` pins the verifier definition, the trial network plan (also with
     `-a oracle`) and the phase = baseline rule.
   - The local pipeline and the oracle `harbor run` pass with the restricted tasks.
+
+**2026-12-18, step 6.** `configs/c0_bare/opencode.json` now sets `"websearch": "deny"` next to
+`webfetch`. `test_layers.py::test_web_tools_are_denied_on_every_rung` renders each rung (C0…C4):
+`websearch` is `deny` everywhere, and `webfetch` stays `deny` or (C4 guardrails) `ask`.

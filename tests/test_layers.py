@@ -28,6 +28,19 @@ def test_c0_is_only_the_base_config(tmp_path):
     assert list(render_claude(LADDER["C0"], CONFIGS, tmp_path / "cl")) == ["settings.json"]
 
 
+def test_web_tools_are_denied_on_every_rung(tmp_path):
+    """Base commune : ni `webfetch` ni `websearch` (opencode 2.x) a l'agent principal. Une
+    permission `ask` est annulee en mode non interactif et `opencode run` sort en erreur (code 1)
+    une fois la tache finie (docs/harbor-rebaseline-report.md). `guardrails` (C4) ne garde que
+    son `webfetch: ask` amont ; `websearch` reste refuse sur toute l'echelle."""
+    for rung, config in LADDER.items():
+        written = render_opencode(config, CONFIGS, BASE, tmp_path / rung)
+        perm = json.loads((tmp_path / rung / OPENCODE_CONFIG).read_text())["permission"]
+        assert perm["websearch"] == "deny", rung
+        assert perm["webfetch"] in ("deny", "ask"), rung
+        assert OPENCODE_CONFIG in written
+
+
 def test_c4_global_layout(tmp_path):
     dest = tmp_path / "opencode"
     written = render_opencode(LADDER["C4"], CONFIGS, BASE, dest)
