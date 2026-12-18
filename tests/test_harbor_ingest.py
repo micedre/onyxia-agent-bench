@@ -3,6 +3,7 @@ exceptions de Harbor, recoupes avec `reward_valid`, seeds, efficacite, resume au
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from bench.stats import is_systematic_failure
 REPO = Path(__file__).resolve().parent.parent
 SAMPLE = (REPO / "tests" / "resources" / "opencode_run_sample.ndjson").read_text()
 TASKS = REPO / "tests" / "resources" / "harbor_graded"     # tache `graded`, budgets par defaut
+GOLDEN = REPO / "tests" / "resources" / "ingest_golden"      # summary.json, report.md
 CHECKS = [{"name": "result_written", "passed": True, "score": 1.0, "weight": 1.0,
            "axis": "functional", "detail": ""},
           {"name": "env_not_committed", "passed": True, "score": 1.0, "weight": 1.0,
@@ -52,9 +54,7 @@ def _trial(job: Path, name: str, *, config: str, start: str, exc: str | None = N
              "grader": {"lib_digest": "abc", "image": "img:1"}}))
 
 
-@pytest.fixture
-def job(tmp_path):
-    j = tmp_path / "jobs" / "essai"
+def _job(j: Path) -> Path:
     _trial(j, "graded__a1", config="C0", start="00")
     _trial(j, "graded__a2", config="C0", start="05", score=0.0)
     _trial(j, "graded__b1", config="C4", start="01")
@@ -68,6 +68,28 @@ def job(tmp_path):
     _trial(j, "graded__b6", config="C4", start="10", reward_valid=False)
     (j / "config.json").write_text(json.dumps({"n_samples": 2}))
     return j
+
+
+@pytest.fixture
+def job(tmp_path):
+    return _job(tmp_path / "jobs" / "essai")
+
+
+def test_summary_and_report_match_the_golden_files(job, tmp_path):
+    """Resume et rapport du job synthetique, a l'octet pres : ceux produits avant la reecriture
+    de l'ingestion sans RunResult (phase 7, etape 11). Memes cles, memes valeurs : `bench
+    compare` et le rapport lisent les runs d'avant et d'apres. Changement voulu : relancer avec
+    BENCH_REGEN_GOLDEN=1, puis relire le diff des fichiers de reference."""
+    out = tmp_path / "runs" / "essai"
+    summary = ingest(job, TASKS, out)
+    got = {"summary.json": json.dumps(summary, indent=2, ensure_ascii=False, sort_keys=True) + "\n",
+           "report.md": (out / "report.md").read_text(encoding="utf-8")}
+    if os.environ.get("BENCH_REGEN_GOLDEN"):
+        GOLDEN.mkdir(exist_ok=True)
+        for name, text in got.items():
+            (GOLDEN / name).write_text(text, encoding="utf-8")
+    for name, text in got.items():
+        assert text == (GOLDEN / name).read_text(encoding="utf-8"), name
 
 
 def test_statuses_validity_and_summary(job, tmp_path):
