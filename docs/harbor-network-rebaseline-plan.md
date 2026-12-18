@@ -214,7 +214,7 @@ No merge into `main`, and nothing on other namespaces.
 - [ ] Step 2 — tasks declare `network_mode` (`no-network` + `[agent] allowlist`)
 - [x] Step 3 — `bench job` adds the model host (`agents[].extra_allowed_hosts`) (2026-12-18)
 - [x] Step 4 — k8s sandbox enforces it (per-trial NetworkPolicy, fail closed, rbac, Argo cleanup) (2026-12-18)
-- [ ] Step 5 — local sandbox declares the capabilities (not isolated, warned)
+- [x] Step 5 — local sandbox declares the capabilities (not isolated, warned) (2026-12-18)
 - [ ] Step 6 — `websearch` denied in C0
 - [ ] Step 7 — background-job hangs stopped (`bench/opencode_watch.py`)
 - [ ] Step 8 — docs
@@ -276,3 +276,8 @@ tests. While tasks are still public, Harbor logs that the run's hosts are ignore
 - `argo/rbac.yaml` grants them; the Argo `onExit` deletes `jobs,networkpolicies` by campaign.
 - A method named `_network_policy` would have collided with `BaseEnvironment`'s attribute of the same
   name, hence `_k8s_network_policy`.
+
+**2026-12-18, step 5.** `bench/sandbox_local.py` declares the same network capabilities as
+onyxia-k8s and filters nothing. Its first restricted `start()` in a process logs one warning ("réseau
+NON filtré … mise au point seulement"). The module docstring records this deliberate deviation from
+Harbor's "enforce or reject": it is a debugging sandbox, not a measuring one.

@@ -199,3 +199,26 @@ def test_harbor_job_end_to_end(tmp_path):
     transcript = (trial / "artifacts" / "logs" / "agent" / "bench-transcript.ndjson").read_text()
     assert '"key":"set"' in transcript
     assert list((tmp_path / "roots").iterdir()) == []        # racines de session supprimees
+
+
+def test_restricted_tasks_run_unfiltered_with_one_warning(tmp_path, monkeypatch, caplog):
+    """Les taches demandent `no-network` / `allowlist` : Harbor les accepte dans ce sandbox (memes
+    capacites qu'onyxia-k8s), qui ne filtre rien et le dit une fois par processus."""
+    import logging
+
+    from harbor.models.task.config import NetworkMode, NetworkPolicy
+    monkeypatch.setattr(LocalProcessEnvironment, "_network_warned", False)
+    trial = tmp_path / "trial"
+    trial.mkdir()
+    envs = [LocalProcessEnvironment(
+        environment_dir=PROBE / "environment", environment_name="probe",
+        session_id=SESSIONS["verifier"], trial_paths=TrialPaths(trial),
+        task_env_config=EnvironmentConfig(docker_image="ignored", workdir="/tmp/bench-cell"),
+        root_dir=str(tmp_path / "roots"),
+        network_policy=NetworkPolicy(network_mode=NetworkMode.NO_NETWORK)) for _ in range(2)]
+    with caplog.at_level(logging.WARNING):
+        for env in envs:
+            asyncio.run(env.start(force_build=False))
+            asyncio.run(env.stop(delete=True))
+    warnings = [r.getMessage() for r in caplog.records if "NON filtre" in r.getMessage()]
+    assert len(warnings) == 1 and "no-network" in warnings[0]

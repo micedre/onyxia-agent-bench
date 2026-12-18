@@ -20,7 +20,11 @@ prefixes que Harbor et le banc utilisent :
   config opencode/Claude de l'utilisateur ni ses identifiants ne fuient dans la cellule) ; les
   cles de l'agent arrivent par Harbor (`agents[].env` du job), dans les seuls exec de l'agent ;
 * chaque `exec()` tourne dans son groupe de processus, tue en bloc a l'expiration, a
-  l'annulation et a l'arret du sandbox.
+  l'annulation et a l'arret du sandbox ;
+* reseau : les taches demandent `no-network` / `allowlist` (cf. sandbox_k8s). Ce sandbox declare
+  ces capacites pour que Harbor les accepte, mais NE FILTRE RIEN : un avertissement par processus.
+  Ecart assume au contrat de Harbor (« appliquer ou refuser ») : un sandbox de mise au point, pas
+  de mesure ; les vrais runs passent par onyxia-k8s.
 """
 from __future__ import annotations
 
@@ -35,11 +39,12 @@ import tarfile
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from harbor.environments.base import BaseEnvironment, ExecResult, transfer_tar_filter
 from harbor.environments.capabilities import EnvironmentCapabilities
 from harbor.environments.options import EnvironmentOptions
+from harbor.models.task.config import NetworkMode
 from pydantic import Field
 
 from bench.core.benchlib import write_lib
@@ -102,6 +107,7 @@ class PathMap:
 
 class LocalProcessEnvironment(BaseEnvironment):
     options_model = LocalProcessOptions
+    _network_warned: ClassVar[bool] = False
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -118,7 +124,20 @@ class LocalProcessEnvironment(BaseEnvironment):
 
     @property
     def capabilities(self) -> EnvironmentCapabilities:
-        return EnvironmentCapabilities()
+        # Memes capacites reseau qu'onyxia-k8s, SANS les appliquer (cf. docstring du module).
+        return EnvironmentCapabilities(
+            disable_internet=True, network_allowlist=True, network_allowlist_hostnames=True,
+            network_allowlist_ipv4_addresses=True, network_allowlist_ipv4_cidrs=True)
+
+    def _warn_unfiltered_network(self) -> None:
+        cls = type(self)
+        if cls._network_warned or self.network_policy.network_mode == NetworkMode.PUBLIC:
+            return
+        cls._network_warned = True
+        self.logger.warning(
+            f"bench-local : reseau NON filtre (la tache demande "
+            f"{self.network_policy.network_mode.value!r}) - mise au point seulement, les "
+            "vrais runs passent par onyxia-k8s")
 
     def _validate_definition(self):
         # docker_image est ignore : les outils (opencode, claude, uv, R...) sont ceux de l'hote.
@@ -144,6 +163,7 @@ class LocalProcessEnvironment(BaseEnvironment):
 
     # ------------------------------------------------------------------ cycle de vie
     async def start(self, force_build: bool) -> None:
+        self._warn_unfiltered_network()
         base = Path(self._opts.root_dir or Path(tempfile.gettempdir()) / "bench-local")
         base.mkdir(parents=True, exist_ok=True)
         slug = re.sub(r"[^A-Za-z0-9_.-]+", "-", self.session_id)[:60]
