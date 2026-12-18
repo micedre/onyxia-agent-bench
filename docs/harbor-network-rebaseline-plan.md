@@ -210,7 +210,7 @@ No merge into `main`, and nothing on other namespaces.
 
 ## Progress
 - [x] Step 0 — plan committed (2026-12-18)
-- [ ] Step 1 — cluster probe (NetworkPolicy by IP, gateway reachable, rest blocked, opencode startup)
+- [x] Step 1 — cluster probe (NetworkPolicy by IP, gateway reachable, rest blocked, opencode startup) (2026-12-18)
 - [ ] Step 2 — tasks declare `network_mode` (`no-network` + `[agent] allowlist`)
 - [ ] Step 3 — `bench job` adds the model host (`agents[].extra_allowed_hosts`)
 - [ ] Step 4 — k8s sandbox enforces it (per-trial NetworkPolicy, fail closed, rbac, Argo cleanup)
@@ -223,3 +223,16 @@ No merge into `main`, and nothing on other namespaces.
 - [ ] Step 11 — results (runs, network audit, report, README)
 
 ### Notes
+
+**2026-12-18, step 1 (probe).** Two throwaway pods on the trial image (same pod settings as trials),
+each behind its own NetworkPolicy created before it; both deleted afterwards, nothing left.
+- Pod A, egress = `169.254.25.10/32` port 53 UDP/TCP + `192.168.253.151/32`, `.152/32`:
+  - DNS works; the gateway answers (`/api/models` without key → 401). So the gateway IPs are not
+    DNAT'd in-cluster: ipBlock matches, the plan holds.
+  - Blocked (5 s connect timeout): github.com, raw.githubusercontent.com, pypi.org, the k8s API
+    (`10.233.0.1:443`), the MLflow Service, `mlflow-db:5432`, `169.254.169.254`.
+  - Reachable, as accepted: the user's MLflow through the shared ingress (401).
+  - A real `opencode run` (2.6.1, C0 config, qwen4-35b-moe), twice, fresh data dir: rc 0, first
+    event after 2.4–2.8 s, total 2.5–3.7 s, empty stderr. No blocked fetch delays startup, so no
+    extra env flag.
+- Pod B, no egress at all: no DNS, every address above blocked; Python (pandas, sklearn) and R run.
