@@ -965,7 +965,11 @@ Branch pushed (`990dc03`), `argo/harbor-workflowtemplate.yaml` re-applied (gener
   the end.
 - Harmless new log line: "LiteLLM could not resolve model 'onyxia/qwen4-35b-moe'", from Harbor's
   `OpenCodeV2` base class.
-- Not applied: `argo/rbac.yaml` without Secrets rights. The namespace Role still grants them,
-  because the legacy template `onyxia-agent-bench` is still installed and creates a Secret per run.
-  Removing both needs the user's go-ahead.
+- Afterwards, with the user's go-ahead:
+  - the legacy WorkflowTemplate `onyxia-agent-bench` was deleted from the namespace (nothing was
+    running or scheduled on it);
+  - `argo/rbac.yaml` was re-applied, removing only the Secrets rule from the Role. No other binding
+    of the `argo-workflows` ServiceAccount grants Secrets.
+  - The orchestrator still gets the namespace Secret through `envFrom`, which the kubelet resolves
+    without any ServiceAccount right.
 

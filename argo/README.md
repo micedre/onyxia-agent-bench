@@ -202,9 +202,11 @@ Avertissement sans effet vu dans les logs : « LiteLLM could not resolve model
 'onyxia/qwen4-35b-moe' », émis par la classe `OpenCodeV2` de Harbor, dont hérite notre agent : il ne
 résout pas lui-même le modèle et le passe tel quel à opencode.
 
-**Pas encore fait** : réappliquer `rbac.yaml`, qui retire les droits sur les Secrets. Le Role
-appliqué dans le namespace les donne encore, parce que l'ancien template `onyxia-agent-bench`, qui
-crée un Secret par run, y est toujours. La campagne ci-dessus n'a touché aucun Secret.
+Ensuite (même jour), l'ancien template `onyxia-agent-bench` a été supprimé du namespace et
+`rbac.yaml` réappliqué : le Role ne donne plus aucun droit sur les Secrets, et aucun autre binding
+du ServiceAccount `argo-workflows` n'en donne. La campagne ci-dessus n'utilisait que les droits
+restants (Jobs, pods, `pods/exec`) ; le Secret du namespace arrive dans l'orchestrateur par
+`envFrom`, résolu par le kubelet sans droit du ServiceAccount.
 
 **Deux erreurs que seul le vrai cluster a montrées**, utiles si vous modifiez le template : un
 paramètre `{{...}}` ne peut pas figurer dans une quantité (`resources`, `sizeLimit`), Argo la valide
