@@ -1,4 +1,4 @@
-# Image des cellules du benchmark (`bench run --isolation pod`) : l'image Onyxia r-python-julia
+# Image des essais du benchmark (pods agent et verifier du sandbox onyxia-k8s) : l'image Onyxia r-python-julia
 # (variante vscode, qui embarque opencode) + Claude Code + les bibliotheques que supposent les
 # taches. Construite et publiee par .github/workflows/pod-image.yml sur
 # ghcr.io/micedre/onyxia-agent-bench-pod.

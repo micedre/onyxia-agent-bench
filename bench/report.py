@@ -1,8 +1,8 @@
 """Rapport de benchmark lisible par un humain (Markdown, sans dependance).
 
-Assemble a partir du meme `summary` que `summary.json` (voir `bench/runner.py:aggregate`),
-plus quelques metadonnees d'invocation (`meta`). Ecrit localement (`runs/<run>/report.md`) et
-loggue comme artefact MLflow sur le run parent (`bench/mlflow_logging.py:log_summary`).
+Assemble a partir du meme `summary` que `summary.json` (voir `bench/stats.py:aggregate`),
+plus quelques metadonnees d'invocation (`meta`). Ecrit localement (`runs/<run>/report.md`) par
+`bench ingest`, et loggue comme artefact MLflow sur le run parent (`bench/harbor/mlflow_log.py`).
 """
 from __future__ import annotations
 

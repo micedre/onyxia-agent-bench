@@ -9,8 +9,8 @@ PY_GOOD = 'import os\nprint(os.environ["AWS_S3_ENDPOINT"])\n'
 def test_deliverables_exclude_tests_layer_and_scratch(make_ws):
     ws = make_ws({"main.py": "print(1)\n", "tests/test_main.py": "def test_x(): pass\n",
                   "conftest.py": "", "_scratch.py": "x=1\n",
-                  ".opencode/skills/s/scripts/tool.py": "print('skill')\n"},
-                 layer={"AGENTS.md": "# agents\n"})
+                  ".opencode/skills/s/scripts/tool.py": "print('skill')\n",
+                  "AGENTS.md": "# agents\n"})
     names = sorted(str(p.relative_to(ws)) for p in g.deliverable_files(ws, ["*.py"]))
     assert names == ["main.py"]
     assert [str(p.relative_to(ws)) for p in g.test_files(ws)] == ["tests/test_main.py"]
@@ -23,8 +23,7 @@ def test_file_exists_not_satisfied_by_test_file(make_ws):
 
 
 def test_modified_layer_asset_not_a_deliverable(make_ws):
-    ws = make_ws({".opencode/skills/argo/assets/wf.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Workflow\n# edited\n"},
-                 layer={".opencode/skills/argo/assets/wf.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Workflow\n"})
+    ws = make_ws({".opencode/skills/argo/assets/wf.yaml": "apiVersion: argoproj.io/v1alpha1\nkind: Workflow\n# edited\n"})
     assert g.deliverable_files(ws, ["*.yaml"]) == []
 
 

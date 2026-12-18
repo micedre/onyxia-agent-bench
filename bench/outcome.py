@@ -18,7 +18,6 @@ from pathlib import Path
 from bench.grading import (
     Check,
     _is_layer_path,
-    _layer_injected_files,
     deliverable_files,
     rank_entry_scripts,
     run_in_project,
@@ -67,12 +66,10 @@ def find_outputs(ws: Path, name: str) -> list[Path]:
     fichiers de couche. Les fichiers de couche restent ecartes ici aussi.
     """
     ws = ws.resolve()
-    injected = _layer_injected_files(ws)
     out = []
     for p in ws.rglob(name):
         rel = p.relative_to(ws)
-        if (not p.is_file() or set(rel.parts) & _OUTPUT_SKIP_DIRS or _is_layer_path(rel)
-                or p.resolve() in injected):
+        if not p.is_file() or set(rel.parts) & _OUTPUT_SKIP_DIRS or _is_layer_path(rel):
             continue
         out.append(p)
     out.sort(key=lambda p: (len(p.relative_to(ws).parts), str(p)))

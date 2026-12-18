@@ -1,5 +1,5 @@
 """Genere les fixtures synthetiques (schemas des vraies sources : Filosofi, COG, DVF
-geolocalise, BPE, fichier detail RP) et leur verite terrain pour les tasks t13..t24.
+geolocalise, BPE, fichier detail RP) et leur verite terrain pour les tasks t13..t23.
 
 Les vraies donnees (data.gouv.fr / insee.fr) ne sont pas commitees : trop volumineuses ou
 sans verite terrain calculable a l'avance. Chaque fixture ici reproduit le schema, les
@@ -19,9 +19,6 @@ import math
 import random
 import statistics
 from pathlib import Path
-
-import pyarrow as pa
-import pyarrow.parquet as pq
 
 ROOT = Path(__file__).resolve().parent.parent
 TASKS = ROOT / "tasks"
@@ -237,68 +234,7 @@ print(res)
                        "n_communes": len(com)})
 
 
-# --------------------------------------------------------------------------- t15 : RP hors memoire
-
-
-def gen_t15(rng: random.Random, n: int = 300_000):
-    task = "t15_outofcore_census"
-    fx = TASKS / task / "environment" / "fixtures"
-    fx.mkdir(parents=True, exist_ok=True)
-    deps = list(REGIONS)
-    dep_w = [rng.uniform(0.3, 3.0) for _ in deps]
-    cols = {k: [] for k in ("CANTVILLE", "DEPT", "REGION", "IPONDI", "AGED", "SEXE", "STOCD",
-                            "TACT", "DIPL", "CS1", "TYPMR", "NPERR", "SURF", "ANEMR", "IMMI",
-                            "INATC", "LPRM", "MOCO", "TP", "VOIT")}
-    for _ in range(n):
-        dep = rng.choices(deps, dep_w)[0]
-        age = min(105, max(0, int(rng.gauss(41 + (3 if dep in ("2A", "2B", "06") else 0), 23))))
-        stocd = rng.choices(["10", "21", "22", "23", "30"],
-                            [0.58 if dep not in ("75", "93") else 0.33, 0.25, 0.08, 0.04, 0.05])[0]
-        cols["CANTVILLE"].append(dep + str(rng.randint(1, 30)).zfill(2))
-        cols["DEPT"].append(dep)
-        cols["REGION"].append(REGIONS[dep][0])
-        cols["IPONDI"].append(round(rng.uniform(1.5, 8.0), 4))
-        cols["AGED"].append(str(age).zfill(3))
-        cols["SEXE"].append(rng.choice(["1", "2"]))
-        cols["STOCD"].append(stocd)
-        cols["TACT"].append(rng.choice(["11", "12", "21", "22", "23", "24"]))
-        cols["DIPL"].append(rng.choice(["01", "02", "03", "11", "12", "13", "14", "15"]))
-        cols["CS1"].append(rng.choice(["1", "2", "3", "4", "5", "6", "7", "8"]))
-        cols["TYPMR"].append(rng.choice(["11", "12", "21", "22"]))
-        cols["NPERR"].append(rng.choice(["1", "2", "3", "4", "5"]))
-        cols["SURF"].append(rng.choice(["1", "2", "3", "4", "5", "6", "7"]))
-        cols["ANEMR"].append(rng.choice(["1", "2", "3", "4", "5", "6"]))
-        cols["IMMI"].append(rng.choice(["1", "2"]))
-        cols["INATC"].append(rng.choice(["1", "2"]))
-        cols["LPRM"].append(rng.choice(["1", "2", "3", "4"]))
-        cols["MOCO"].append(rng.choice(["11", "12", "21", "22", "23", "31", "32"]))
-        cols["TP"].append(rng.choice(["1", "2", "Z"]))
-        cols["VOIT"].append(rng.choice(["0", "1", "2", "3"]))
-    table = pa.table({k: pa.array(v, type=pa.float64() if k == "IPONDI" else pa.string())
-                      for k, v in cols.items()})
-    pq.write_table(table, fx / "fd_indcvi_2020_sample.parquet", compression="zstd",
-                   row_group_size=50_000)
-
-    # verite terrain : par DEPT, age median pondere (IPONDI) et part de locataires (STOCD 2x)
-    truth_age, truth_loc = {}, {}
-    for dep in deps:
-        idx = [i for i in range(n) if cols["DEPT"][i] == dep]
-        pairs = sorted((int(cols["AGED"][i]), cols["IPONDI"][i]) for i in idx)
-        total = sum(w for _, w in pairs)
-        cum = 0.0
-        for a, w in pairs:
-            cum += w
-            if cum >= total / 2:
-                truth_age[dep] = a
-                break
-        truth_loc[dep] = round(sum(cols["IPONDI"][i] for i in idx
-                                   if cols["STOCD"][i].startswith("2")) / total, 4)
-    write_truth(task, {"n_rows": n, "weighted_median_age_by_dept": truth_age,
-                       "tenant_share_by_dept": truth_loc,
-                       "file_mb": round((fx / "fd_indcvi_2020_sample.parquet").stat().st_size / 1e6, 2)})
-
-
-# --------------------------------------------------------------------------- t16/t17 : DVF
+# --------------------------------------------------------------------------- t17 : DVF
 
 
 def gen_dvf(rng: random.Random, task: str, n_mutations: int = 6000) -> dict:
@@ -362,10 +298,6 @@ def gen_dvf(rng: random.Random, task: str, n_mutations: int = 6000) -> dict:
             "n_flats": len(flats)}
 
 
-def gen_t16(rng: random.Random):
-    write_truth("t16_dvf_price_model", gen_dvf(rng, "t16_dvf_price_model"))
-
-
 def gen_t17(rng: random.Random):
     write_truth("t17_dvf_dedup", gen_dvf(rng, "t17_dvf_dedup"))
 
@@ -421,45 +353,6 @@ def gen_t18(rng: random.Random):
     (untracked / "analyse_bas_revenus.ipynb").write_text(json.dumps(nb, indent=1, ensure_ascii=False),
                                                   encoding="utf-8")
     write_truth(task, {"seuil": seuil, "share_below_by_dep": truth, "token": FAKE_TOKEN})
-
-
-# --------------------------------------------------------------------------- t19 : publication
-
-
-def gen_t19(rng: random.Random):
-    task = "t19_publish_diffusion"
-    fx = TASKS / task / "environment" / "fixtures"
-    com = communes(rng, 800)
-    acc: dict[str, list] = {}
-    for c in com:
-        acc.setdefault(c["epci"], []).append((c["menages"], c["rev"]))
-    rows = [[e, round(sum(w * r for w, r in v) / sum(w for w, _ in v), 2), sum(w for w, _ in v),
-             len(v)] for e, v in sorted(acc.items())]
-    write_csv(fx / "revenu_epci.csv", ["code_epci", "revenu_moyen_pondere", "nb_menages",
-                                        "nb_communes"], rows)
-    write_truth(task, {"columns": ["code_epci", "revenu_moyen_pondere", "nb_menages",
-                                   "nb_communes"], "n_rows": len(rows),
-                       "source": "Filosofi 2021", "cog_vintage": "2025"})
-
-
-# --------------------------------------------------------------------------- t20 : quarto
-
-
-def gen_t20(rng: random.Random):
-    task = "t20_quarto_param"
-    fx = TASKS / task / "environment" / "fixtures"
-    com = communes(rng, 1000)
-    write_csv(fx / "donnees_communes.csv",
-              ["code_commune", "nom_commune", "code_departement", "code_region",
-               "population", "revenu_disponible_median"],
-              [[c["code"], c["nom"], c["dep"], c["reg"], c["pop"], c["rev"]] for c in com],
-              sep=";")
-    acc: dict[str, list] = {}
-    for c in com:
-        acc.setdefault(c["reg"], []).append(c)
-    truth = {r: {"n_communes": len(v), "population": sum(c["pop"] for c in v),
-                 "revenu_median": statistics.median(c["rev"] for c in v)} for r, v in acc.items()}
-    write_truth(task, {"by_region": truth, "regions": sorted(acc)})
 
 
 # --------------------------------------------------------------------------- t21 : geo BPE
@@ -557,78 +450,10 @@ if __name__ == "__main__":
     }})
 
 
-# --------------------------------------------------------------------------- t24 : API mock
-
-
-def gen_t24(rng: random.Random):
-    task = "t24_api_ingestion"
-    fx = TASKS / task / "environment" / "fixtures"
-    fx.mkdir(parents=True, exist_ok=True)
-    n = 1270
-    (fx / "mock_stats_api.py").write_text('''"""Mock local d'une API de series statistiques (style SDMX-JSON simplifie).
-
-    python mock_stats_api.py [port]      # defaut 8765
-
-GET /series/pop_dep?page=N&size=200  -> {"data": [...], "page": N, "total": T, "next": url|null}
-Chaque reponse porte un ETag ; un GET avec If-None-Match identique renvoie 304.
-Chaque requete est journalisee (une ligne JSON) dans requests.log a cote du script.
-"""
-import hashlib
-import json
-import random
-import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from pathlib import Path
-from urllib.parse import parse_qs, urlparse
-
-LOG = Path(__file__).with_name("requests.log")
-N = 1270
-rng = random.Random(7)
-DEPS = ["01", "06", "13", "2A", "2B", "31", "33", "35", "44", "59", "69", "75", "93"]
-ROWS = [{"dep": DEPS[i % len(DEPS)], "period": f"{2000 + i // len(DEPS)}",
-         "value": rng.randint(100_000, 2_500_000)} for i in range(N)]
-
-
-class H(BaseHTTPRequestHandler):
-    def log_message(self, *a):
-        pass
-
-    def do_GET(self):
-        u = urlparse(self.path)
-        q = parse_qs(u.query)
-        with LOG.open("a") as f:
-            f.write(json.dumps({"path": self.path,
-                                "if_none_match": self.headers.get("If-None-Match")}) + "\\n")
-        if u.path != "/series/pop_dep":
-            self.send_response(404); self.end_headers(); return
-        page, size = int(q.get("page", ["1"])[0]), min(200, int(q.get("size", ["100"])[0]))
-        chunk = ROWS[(page - 1) * size: page * size]
-        nxt = f"/series/pop_dep?page={page + 1}&size={size}" if page * size < N else None
-        body = json.dumps({"data": chunk, "page": page, "total": N, "next": nxt}).encode()
-        etag = hashlib.md5(body).hexdigest()
-        if self.headers.get("If-None-Match") == etag:
-            self.send_response(304); self.end_headers(); return
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("ETag", etag)
-        self.end_headers()
-        self.wfile.write(body)
-
-
-if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-    HTTPServer(("127.0.0.1", port), H).serve_forever()
-''', encoding="utf-8")
-    (fx / "API.md").write_text("Voir `mock_stats_api.py` (docstring). URL de base dans "
-                               "`$STATS_API_URL` (ex. `http://127.0.0.1:8765`).\n", encoding="utf-8")
-    write_truth(task, {"n_rows": n, "page_size_max": 200, "n_pages_min": math.ceil(n / 200)})
-
-
 # --------------------------------------------------------------------------- main
 
-GENERATORS = {"t13": gen_t13, "t14": gen_t14, "t15": gen_t15, "t16": gen_t16, "t17": gen_t17,
-              "t18": gen_t18, "t19": gen_t19, "t20": gen_t20, "t21": gen_t21, "t23": gen_t23,
-              "t24": gen_t24}
+GENERATORS = {"t13": gen_t13, "t14": gen_t14, "t17": gen_t17, "t18": gen_t18, "t21": gen_t21,
+              "t23": gen_t23}
 
 
 def main():

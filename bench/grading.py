@@ -17,7 +17,6 @@ Principes :
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -55,22 +54,14 @@ _DOWNLOAD_PATTERNS = [
     re.compile(r"(?i)\bcurl\s+(-\S+\s+)*-[oO]\b"),
 ]
 
-# Manifeste {chemin relatif: sha256} des fichiers deposes DANS le workspace par les couches de
-# l'ancien harnais (bench/configs.py, bench/agents.py) - permet d'exclure ces fichiers de la
-# notation *tant qu'ils sont intacts* : sans ca, un `file_exists`/`code_text` sur `*.py`/`*.yaml`/...
-# matche aussi les scripts/manifestes de reference que les skills embarquent (ex. `.opencode/skills/
-# eda-duckdb/scripts/profile_parquet.py`), et une cellule ou l'agent n'a RIEN produit peut
-# noter functional=1.0 en lisant le fichier de la skill comme s'il etait la sortie de l'agent
-# (constate sur de vrais runs). Le hash (plutot qu'une simple liste de chemins) permet de ne
-# PAS exclure un fichier que l'agent aurait lui-meme modifie/complete - ca reste alors bien
-# son travail. Avec Harbor, les couches sont dans le dossier de config global de l'agent : aucun
-# manifeste n'est ecrit et ce mecanisme est inerte (supprime en phase 7 avec l'ancien harnais).
-LAYER_FILES_MANIFEST = ".bench_layer_files.json"
-
-# Chemins de couche exclus des livrables meme si l'agent les a modifies : editer le
-# `workflow-template.yaml` d'une skill ne doit pas valider "manifeste Argo present".
+# Chemins de couche, jamais des livrables : avec Harbor les couches sont dans le dossier de
+# config global de l'agent, mais un agent peut en recopier (ou en creer) dans le workspace, et
+# editer le `workflow-template.yaml` d'une skill ne doit pas valider "manifeste Argo present".
+# Sans cette exclusion, un `file_exists`/`code_text` sur `*.py`/`*.yaml` matchait les scripts de
+# reference des skills (constate sur de vrais runs de l'ancien harnais, qui les deposait dans le
+# workspace) : functional=1.0 sans que l'agent ait rien produit.
 _LAYER_DIRS = (".opencode", ".claude", "prompts")
-_LAYER_FILES = ("AGENTS.md", "CLAUDE.md", "opencode.json", LAYER_FILES_MANIFEST)
+_LAYER_FILES = ("AGENTS.md", "CLAUDE.md", "opencode.json")
 _TEST_DIRS = ("tests", "test", "testthat")
 _TEST_FILE_RE = re.compile(r"^(test_.*|.*_test|conftest|test-.*)\.(py|R|r)$")
 
@@ -81,32 +72,8 @@ _MODULE_TO_PKG = {"sklearn": "scikit-learn", "yaml": "pyyaml", "PIL": "pillow", 
 # --------------------------------------------------------------------------------------
 # Decouverte des fichiers
 # --------------------------------------------------------------------------------------
-def _layer_injected_files(workspace: Path) -> set[Path]:
-    """Chemins deposes par `configs.materialize()` (couches root/ + opencode.json) et encore
-    inchanges - voir LAYER_FILES_MANIFEST. Compare par hash : un fichier de couche que l'agent
-    a lui-meme modifie reste visible ICI (mais `_is_layer_path` l'exclut quand meme des
-    livrables s'il est sous .opencode/ ou prompts/)."""
-    manifest_path = workspace / LAYER_FILES_MANIFEST
-    excluded = {manifest_path.resolve()}
-    if not manifest_path.is_file():
-        return excluded
-    try:
-        hashes: dict[str, str] = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return excluded
-    for rel, expected_hash in hashes.items():
-        p = workspace / rel
-        try:
-            if hashlib.sha256(p.read_bytes()).hexdigest() == expected_hash:
-                excluded.add(p.resolve())
-        except OSError:
-            pass
-    return excluded
-
-
 def _git_visible_files(workspace: Path) -> set[Path]:
-    """Fichiers que git considere pertinents (suivis + nouveaux non ignores), moins ceux
-    deposes par les couches de config (cf. `_layer_injected_files`). Exclut donc
+    """Fichiers que git considere pertinents (suivis + nouveaux non ignores). Exclut donc
     automatiquement les caches d'outils avec leur propre .gitignore (.venv via `uv venv`,
     node_modules, etc.) sans liste noire a maintenir a la main."""
     out: set[Path] = set()
@@ -117,7 +84,7 @@ def _git_visible_files(workspace: Path) -> set[Path]:
             line = line.strip()
             if line:
                 out.add((workspace / line).resolve())
-    return out - _layer_injected_files(workspace)
+    return out
 
 
 def _rel(workspace: Path, p: Path) -> Path:

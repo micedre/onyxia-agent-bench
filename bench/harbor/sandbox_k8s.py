@@ -1,8 +1,10 @@
 """Sandbox Harbor sur un Kubernetes « nu » (Onyxia) : un Job par sandbox, pilote par `kubectl`.
 
 Harbor 0.28 n'a pas de sandbox Kubernetes generique (gke exige gcloud + Artifact Registry, ack
-exige OpenKruise, openshift exige `oc`). Celui-ci reprend la mecanique eprouvee de bench/k8s.py :
-Job dont le conteneur ne fait que `sleep`, commandes par `kubectl exec`, transferts par tar.
+exige OpenKruise, openshift exige `oc`). Celui-ci reprend la mecanique eprouvee de l'ancien
+harnais (tag legacy-harness-v0) : Job dont le conteneur ne fait que `sleep`, commandes par
+`kubectl exec`, transferts par tar. Tout passe par les binaires `kubectl`/`tar` (pas de
+dependance `kubernetes`).
 
 Deux roles (bench/harbor/common.py) :
 
@@ -38,6 +40,7 @@ import subprocess
 import tarfile
 import tempfile
 import threading
+import time
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -50,7 +53,6 @@ from harbor.environments.options import EnvironmentOptions
 from harbor.trial.errors import EnvironmentStartTimeoutError
 from pydantic import Field
 
-from bench import k8s
 from bench.cellenv import GIT_IDENTITY_ENV
 from bench.harbor.benchlib import write_lib
 from bench.harbor.common import (
@@ -58,13 +60,40 @@ from bench.harbor.common import (
     LOG_SUBDIRS,
     LOGS_DIR,
     ROLE_AGENT,
-    ROLE_ENV,  # noqa: F401  (reexporte : tests, spike)
+    ROLE_ENV,  # noqa: F401  (reexporte : tests)
     bench_env,
     detect_role,
     secret_data_from_env,
 )
 from bench.workspace import build_initial_workspace
 
+# Image Onyxia de BASE des essais. Choix, verifie sur la chaine d'images
+# InseeFrLab/images-datascience :
+#   * `r-python-julia` : R + Python (+ uv, quarto, duckdb, git, curl, tar, kubectl...) ; t05/t26
+#     demandent du R, une image Python seule handicaperait l'agent sur ces taches ;
+#   * variante `vscode` : c'est elle qui embarque `opencode` (install-opencode.sh) ; aucune image
+#     Onyxia n'embarque node/npm ;
+#   * tag DATE, pas le flottant `r4.6.1-py3.13.15` : fige R, Python et la version d'opencode
+#     cuite dans l'image, donc des runs comparables dans le temps.
+# amd64 uniquement, ~2,8 Gio. C'est le `ARG BASE_IMAGE` de docker/pod/Dockerfile.
+UPSTREAM_POD_IMAGE = "inseefrlab/onyxia-vscode-r-python-julia:r4.6.1-py3.13.15-2026.09.07"
+
+# Version de Claude Code cuite dans l'image des essais (`ARG CLAUDE_VERSION` du Dockerfile) :
+# epinglee, sinon la version deriverait d'un run a l'autre.
+DEFAULT_POD_CLAUDE_VERSION = "2.1.286"
+
+# Image par defaut des essais (`[environment].docker_image` de chaque task.toml) : la base
+# ci-dessus + Claude Code + les bibliotheques des taches, construite et publiee par
+# .github/workflows/pod-image.yml. Tag = <tag de la base>-claude<version> : epingle, donc
+# comparable dans le temps. Le paquet GHCR doit etre PUBLIC (les Jobs n'ont pas
+# d'imagePullSecrets). tests/test_pod_image_files.py echoue si ce tag diverge du Dockerfile ou
+# du workflow.
+DEFAULT_POD_IMAGE = ("ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.07"
+                     f"-claude{DEFAULT_POD_CLAUDE_VERSION}")
+
+LABEL_APP = "app"
+APP_VALUE = "onyxia-agent-bench"
+LABEL_RUN_ID = "bench/run-id"
 LABEL_ROLE = "bench/role"
 LABEL_SESSION = "bench/session"
 # Campagne : tous les jobs Harbor d'un meme `bench job` (t11 part dans un job a part, avec son
@@ -123,6 +152,108 @@ class OnyxiaK8sOptions(EnvironmentOptions):
     mem_limit: str = "8Gi"
 
 
+def sanitize_label(s: str) -> str:
+    """Rend `s` valide comme valeur de label Kubernetes (DNS-1123, <=63 car.)."""
+    s = re.sub(r"[^A-Za-z0-9_.-]", "-", str(s)).strip("-_.")
+    return (s or "x")[:63]
+
+
+def _kubectl(args: list[str], *, input_bytes: bytes | None = None,
+             timeout: float | None = None) -> subprocess.CompletedProcess:
+    r = subprocess.run(["kubectl", *args], input=input_bytes, capture_output=True,
+                       timeout=timeout, check=False)
+    if r.returncode != 0:
+        err = (r.stderr or b"").decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"`kubectl {' '.join(args)}` a echoue (code {r.returncode}) : {err}")
+    return r
+
+
+def kubectl_apply(manifest: dict, *, timeout: float = 30) -> None:
+    """Cree/actualise un objet via `kubectl apply -f -`, manifeste passe par stdin (jamais en
+    argument de commande)."""
+    _kubectl(["apply", "-f", "-"], input_bytes=json.dumps(manifest).encode("utf-8"),
+             timeout=timeout)
+
+
+def kubectl_delete(kind: str, name: str, namespace: str, *, timeout: float = 30) -> None:
+    try:
+        subprocess.run(["kubectl", "delete", kind, name, "-n", namespace,
+                        "--ignore-not-found=true", "--wait=false"],
+                       capture_output=True, timeout=timeout + 15, check=False)
+    except subprocess.TimeoutExpired:
+        pass  # le TTL/activeDeadline cote cluster prend le relais
+
+
+def build_secret_manifest(*, name: str, namespace: str, run_id: str,
+                          string_data: dict[str, str]) -> dict:
+    """Secret Opaque `string_data` (cle -> valeur), monte via `envFrom` sur les pods agent."""
+    return {
+        "apiVersion": "v1",
+        "kind": "Secret",
+        "metadata": {
+            "name": name, "namespace": namespace,
+            "labels": {LABEL_APP: APP_VALUE, LABEL_RUN_ID: sanitize_label(run_id)},
+        },
+        "type": "Opaque",
+        "stringData": dict(string_data),
+    }
+
+
+def _pod_names(job_name: str, namespace: str) -> list[str]:
+    r = subprocess.run(["kubectl", "get", "pod", "-l", f"job-name={job_name}", "-n", namespace,
+                        "-o", "jsonpath={.items[*].metadata.name}"],
+                       capture_output=True, text=True, timeout=15, check=False)
+    return r.stdout.split() if r.returncode == 0 else []
+
+
+def wait_pod_exists(job_name: str, namespace: str, timeout_s: float) -> str:
+    """Attend que le controleur Job ait cree le pod. `kubectl apply` rend la main des que le
+    Job est persiste, avant la creation du pod ; `kubectl wait` sur un selecteur sans objet
+    echoue immediatement ("no matching resources found") - constate sur de vrais runs."""
+    deadline = time.time() + timeout_s
+    while True:
+        names = _pod_names(job_name, namespace)
+        if names:
+            return names[0]
+        if time.time() >= deadline:
+            raise RuntimeError(f"aucun pod cree pour le job {job_name} apres {timeout_s:.0f}s "
+                               "(quota ResourceQuota ? controleur Job en retard ?)")
+        time.sleep(2)
+
+
+def wait_pod_ready(job_name: str, namespace: str, timeout_s: int) -> str:
+    """Attend que le pod du Job existe puis soit Ready, renvoie son nom."""
+    t0 = time.time()
+    pod_name = wait_pod_exists(job_name, namespace, min(60, timeout_s))
+    remaining = max(5, int(timeout_s - (time.time() - t0)))
+    _kubectl(["wait", "--for=condition=Ready", "pod", pod_name, "-n", namespace,
+              f"--timeout={remaining}s"], timeout=remaining + 15)
+    return pod_name
+
+
+def diagnose_job(job_name: str, namespace: str, *, timeout: float = 20) -> str:
+    """Ce qu'il faut pour comprendre un pod jamais pret (quota, image, noeud...) : a appeler
+    AVANT la suppression du Job, qui detruit ces informations."""
+    chunks = []
+    cmds = [
+        ["kubectl", "get", "job", job_name, "-n", namespace, "-o", "yaml"],
+        ["kubectl", "get", "pod", "-l", f"job-name={job_name}", "-n", namespace, "-o", "wide"],
+    ]
+    for pod in _pod_names(job_name, namespace)[:1]:
+        cmds.append(["kubectl", "describe", "pod", pod, "-n", namespace])
+    cmds.append(["kubectl", "get", "events", "-n", namespace, "--sort-by=.lastTimestamp",
+                 "--field-selector", f"involvedObject.name={job_name}"])
+    cmds.append(["kubectl", "get", "resourcequota", "-n", namespace, "-o", "wide"])
+    for cmd in cmds:
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                               check=False)
+            chunks.append(f"$ {' '.join(cmd)}\n{r.stdout}{r.stderr}")
+        except (subprocess.TimeoutExpired, OSError) as e:
+            chunks.append(f"$ {' '.join(cmd)}\n[erreur: {e}]")
+    return "\n\n".join(chunks)
+
+
 def detect_namespace(explicit: str | None) -> str | None:
     if explicit:
         return explicit
@@ -133,13 +264,13 @@ def detect_namespace(explicit: str | None) -> str | None:
 
 
 def campaign_label(opts: OnyxiaK8sOptions) -> str:
-    return k8s.sanitize_label(opts.campaign or opts.run_id)
+    return sanitize_label(opts.campaign or opts.run_id)
 
 
 def run_selector(run_id: str) -> str:
     """Jobs de CE sandbox pour CE run : jamais ceux d'un autre run ni de l'ancien harnais (qui
     n'ont pas le label bench/role), meme s'ils partagent le namespace."""
-    return (f"{k8s.LABEL_APP}={k8s.APP_VALUE},{k8s.LABEL_RUN_ID}={k8s.sanitize_label(run_id)},"
+    return (f"{LABEL_APP}={APP_VALUE},{LABEL_RUN_ID}={sanitize_label(run_id)},"
             f"{LABEL_ROLE}")
 
 
@@ -156,7 +287,7 @@ def resolve_secret_name(opts: OnyxiaK8sOptions) -> str | None:
     if opts.secret_name:
         return opts.secret_name
     if opts.secret_keys:
-        return f"bench-{k8s.sanitize_label(opts.run_id)}-agent"
+        return f"bench-{sanitize_label(opts.run_id)}-agent"
     return None
 
 
@@ -170,10 +301,10 @@ def ensure_secret(namespace: str, opts: OnyxiaK8sOptions,
         if (namespace, name) in _SECRETS_READY:
             return name
         data = secret_data_from_env(opts.secret_keys, os.environ if environ is None else environ)
-        manifest = k8s.build_secret_manifest(name=name, namespace=namespace, run_id=opts.run_id,
+        manifest = build_secret_manifest(name=name, namespace=namespace, run_id=opts.run_id,
                                              string_data=data)
         manifest["metadata"]["labels"][LABEL_CAMPAIGN] = campaign_label(opts)
-        k8s.kubectl_apply(manifest)
+        kubectl_apply(manifest)
         _SECRETS_READY.add((namespace, name))
     return name
 
@@ -181,7 +312,7 @@ def ensure_secret(namespace: str, opts: OnyxiaK8sOptions,
 def delete_secret(namespace: str, name: str) -> None:
     """Fin de job (BenchPlugin) : supprime le Secret cree par `ensure_secret`."""
     with _SECRETS_LOCK:
-        k8s.delete("secret", name, namespace, timeout=30)
+        kubectl_delete("secret", name, namespace, timeout=30)
         _SECRETS_READY.discard((namespace, name))
 
 
@@ -297,12 +428,12 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
     def _manifest(self) -> dict:
         opts = self._opts
         labels = {
-            k8s.LABEL_APP: k8s.APP_VALUE,
-            k8s.LABEL_RUN_ID: k8s.sanitize_label(opts.run_id),
+            LABEL_APP: APP_VALUE,
+            LABEL_RUN_ID: sanitize_label(opts.run_id),
             LABEL_ROLE: self.role,
-            LABEL_SESSION: k8s.sanitize_label(self.session_id),
+            LABEL_SESSION: sanitize_label(self.session_id),
             LABEL_CAMPAIGN: campaign_label(opts),
-            "bench/task": k8s.sanitize_label(self.environment_name),
+            "bench/task": sanitize_label(self.environment_name),
         }
         container: dict[str, Any] = {
             "name": "cell",
@@ -377,17 +508,17 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
                 raise EnvironmentStartTimeoutError(f"Secret de l'agent : {e}") from e
         await self._delete_job(timeout_sec=60)
         try:
-            await asyncio.to_thread(k8s.kubectl_apply, self._manifest())
+            await asyncio.to_thread(kubectl_apply, self._manifest())
         except RuntimeError as e:
             raise EnvironmentStartTimeoutError(f"creation du Job k8s echouee : {e}") from e
         try:
             self._pod_name = await asyncio.to_thread(
-                k8s.wait_pod_ready, self._job_name, self._namespace,
+                wait_pod_ready, self._job_name, self._namespace,
                 self._opts.ready_timeout_sec)
         except (RuntimeError, subprocess.TimeoutExpired) as e:
             # Diagnostic AVANT suppression (describe/events disparaissent avec le Job).
             try:
-                diag = await asyncio.to_thread(k8s.diagnose_job, self._job_name, self._namespace)
+                diag = await asyncio.to_thread(diagnose_job, self._job_name, self._namespace)
                 self._failure_report_path().write_text(
                     f"job={self._job_name} : pod jamais pret : {e}\n\n{diag}\n", encoding="utf-8")
             except Exception as de:  # noqa: BLE001 - diagnostic best-effort

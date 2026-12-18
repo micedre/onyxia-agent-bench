@@ -228,16 +228,3 @@ def test_custom_provider_preflight_uses_custom_env(models_server, monkeypatch):
     assert "absent" in res.message          # joint le serveur, modele inconnu : pas "non declare"
     monkeypatch.delenv("OPENCODE_CUSTOM_API_KEY")
     assert "OPENCODE_CUSTOM_API_KEY" in check_opencode("custom/x").message
-
-
-def test_materialize_injects_custom_provider_without_secret(tmp_path):
-    from pathlib import Path
-    from bench.configs import load_ladder, materialize
-    configs_dir = Path(__file__).resolve().parent.parent / "configs"
-    base, configs = load_ladder(configs_dir)
-    out = materialize(configs["C4"], configs_dir, base, tmp_path, model="custom/foo")
-    text = out.read_text()
-    cfg = json.loads(text)
-    assert cfg["provider"]["custom"]["models"] == {"foo": {}}
-    assert cfg["model"] == "custom/foo" and cfg["agent"]["build"]["model"] == "custom/foo"
-    assert "{env:OPENCODE_CUSTOM_BASE_URL}" in text

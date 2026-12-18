@@ -1,6 +1,6 @@
-"""Notation dans le pod verifier (bench/harbor/grade_main.py) : meme resultat que l'ancien
-harnais sur chaque tache, recompense limitee aux axes mesures, aucune recompense sur un defaut
-d'infrastructure, et le vrai chemin `test.sh` -> grade_main depuis la seule bibliotheque copiee."""
+"""Notation dans le pod verifier (bench/harbor/grade_main.py) : chaque tache se note sans erreur,
+recompense limitee aux axes mesures, aucune recompense sur un defaut d'infrastructure, et le vrai
+chemin `test.sh` -> grade_main depuis la seule bibliotheque copiee."""
 from __future__ import annotations
 
 import json
@@ -16,8 +16,7 @@ from bench.harbor import grade_main
 from bench.harbor.benchlib import lib_digest, write_lib
 from bench.harbor.common import AGENT_META, AGENT_TRANSCRIPT, GRADE_REPORT, REWARD
 from bench.registry import discover_tasks
-from bench.runner import grade_run
-from bench.schema import QUALITY_AXES, RunResult, combined_score
+from bench.schema import QUALITY_AXES, combined_score
 from bench.transcripts import parse_output
 from bench.workspace import build_initial_workspace
 
@@ -36,30 +35,23 @@ def _logs(tmp_path: Path, transcript: str = SAMPLE) -> Path:
     return logs
 
 
-# ---------------------------------------------------------------- parite avec l'ancien harnais
+# ---------------------------------------------------------------- chaque tache
 @pytest.mark.parametrize("task", list(discover_tasks(REPO / "tasks").values()),
                          ids=lambda t: t.id)
-def test_same_checks_as_the_legacy_harness(tmp_path, task):
-    """Workspace initial de la tache + transcript reel : les checks de qualite (et la
-    recompense) sont exactement ceux de `runner.grade_run`, efficacite mise a part (calculee a
-    l'ingestion)."""
+def test_every_task_grades_its_initial_workspace(tmp_path, task):
+    """Workspace initial de la tache + transcript reel : le grader tourne sans erreur, la
+    recompense ne porte que sur les axes de qualite mesures (l'efficacite se calcule a
+    l'ingestion) et `combined` est celui des scores par axe du rapport."""
     ws = build_initial_workspace(task.environment_dir, tmp_path / "cell" / "ws")
-    logs = _logs(tmp_path)
-    reward, report = grade_main.grade(task.tests_dir, ws, logs)
-
-    run = RunResult(task.id, "C4", "onyxia/x", 0, ws, parse_output(SAMPLE),
-                    files_changed=grade_main.changed_files(ws))
-    legacy, ctx = grade_run(task, run)
-    shutil.rmtree(ws.parent / ".grade_rerun", ignore_errors=True)
-    expected = [c.to_dict() for c in legacy.checks if c.axis != "efficiency"]
-    assert report["checks"] == expected
-    assert reward == {**{a: round(legacy.axis_score(a), 4) for a in QUALITY_AXES
-                         if legacy.axis_score(a) is not None},
-                      "combined": combined_score(legacy.to_dict()["axis_scores"])}
-    assert set(reward) <= {*QUALITY_AXES, "combined"}
+    reward, report = grade_main.grade(task.tests_dir, ws, _logs(tmp_path))
+    assert not [c for c in report["checks"] if c["name"] == "grader_error"], report["checks"]
+    assert all(c["axis"] != "efficiency" for c in report["checks"])
+    assert reward is not None and set(reward) <= {*QUALITY_AXES, "combined"}
+    assert reward["combined"] == combined_score(report["axis_scores"])
+    assert {a: v for a, v in reward.items() if a != "combined"} == {
+        a: round(v, 4) for a, v in report["axis_scores"].items()
+        if a in QUALITY_AXES and v is not None}
     assert report["agent"]["config"] == "C4"
-    grader_metrics = {k: v for k, v in ctx.metrics.items() if k in report["metrics"]}
-    assert report["metrics"] == grader_metrics
 
 
 # ---------------------------------------------------------------- cas limites

@@ -12,7 +12,7 @@ import pytest
 from harbor.models.task.config import TaskConfig, VerifierEnvironmentMode
 from harbor.models.task.task import Task
 
-from bench.k8s import DEFAULT_POD_IMAGE
+from bench.harbor.sandbox_k8s import DEFAULT_POD_IMAGE
 from bench.registry import discover_tasks
 
 REPO = Path(__file__).resolve().parent.parent

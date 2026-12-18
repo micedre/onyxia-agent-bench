@@ -13,7 +13,7 @@ Conversion ponctuelle (docs/harbor-rewrite-plan.md, phase 1), gardee pour tracer
 
 Une tache deja convertie (task.toml present) est laissee telle quelle. `--sync` ne convertit
 rien : il recopie bench/harbor/test.sh dans chaque tests/ et remet `[environment].docker_image` a
-`bench.k8s.DEFAULT_POD_IMAGE` (apres modification de la notation generique ou de l'image ;
+`bench.harbor.sandbox_k8s.DEFAULT_POD_IMAGE` (apres modification de la notation generique ou de l'image ;
 tests/test_task_format.py echoue tant que ce n'est pas fait).
 
 Usage : python scripts/migrate_tasks_to_harbor.py [--tasks-dir tasks] [--sync] [t09 ...]
@@ -32,11 +32,11 @@ import yaml
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
-from bench.k8s import DEFAULT_POD_IMAGE
+from bench.harbor.sandbox_k8s import DEFAULT_POD_IMAGE
 
 WORKDIR = "/tmp/bench-cell"
 VERIFIER_TIMEOUT_S = 900
-# Memes exclusions que le rapatriement du workspace de l'ancien harnais (k8s.PULL_EXCLUDES) :
+# Memes exclusions que le rapatriement du workspace de l'ancien harnais (PULL_EXCLUDES) :
 # reconstructibles et volumineux, jamais utiles a la notation.
 WORKSPACE_EXCLUDES = [".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache",
                       ".mypy_cache", ".ipynb_checkpoints", ".cache"]

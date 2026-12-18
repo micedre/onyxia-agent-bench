@@ -7,8 +7,11 @@ from pathlib import Path
 
 import yaml
 
-from bench import k8s
-from bench.claude_driver import DEFAULT_POD_CLAUDE_VERSION
+from bench.harbor.sandbox_k8s import (
+    DEFAULT_POD_CLAUDE_VERSION,
+    DEFAULT_POD_IMAGE,
+    UPSTREAM_POD_IMAGE,
+)
 
 REPO = Path(__file__).resolve().parent.parent
 POD = REPO / "docker" / "pod"
@@ -23,10 +26,9 @@ def _arg(name: str) -> str:
 
 
 def test_dockerfile_defaults_match_the_bench_defaults():
-    """Image de base du Dockerfile = image amont du harnais ; version de claude = celle que le
-    harnais installe en pod pour les autres images. Sinon les deux bras ne comparent plus la
-    meme chose."""
-    assert _arg("BASE_IMAGE") == k8s.UPSTREAM_POD_IMAGE
+    """Image de base du Dockerfile = image amont du harnais ; version de claude = celle qui est
+    epinglee dans le harnais. Sinon les deux bras ne comparent plus la meme chose."""
+    assert _arg("BASE_IMAGE") == UPSTREAM_POD_IMAGE
     assert _arg("CLAUDE_VERSION") == DEFAULT_POD_CLAUDE_VERSION
 
 
@@ -38,7 +40,7 @@ def test_default_pod_image_is_the_published_image_for_these_dockerfile_args():
     opencode = _arg("OPENCODE_VERSION")      # vide : l'opencode de l'image de base, pas de suffixe
     suffix = f"-opencode{opencode}" if opencode else ""
     expected = f"{WORKFLOW['env']['IMAGE']}:{base_tag}-claude{_arg('CLAUDE_VERSION')}{suffix}"
-    assert k8s.DEFAULT_POD_IMAGE == expected
+    assert DEFAULT_POD_IMAGE == expected
 
 
 def test_scripts_are_executable_valid_bash():

@@ -19,6 +19,5 @@ patches/
 nohup.out
 # Sorties de Harbor (un dossier par job : resultats, logs, artefacts des essais).
 /jobs/
-/spike/jobs/
 # configs de job generees par `bench job` (chemins absolus, nom de campagne unique)
 /job-configs/

@@ -1,13 +1,13 @@
-"""Interface en ligne de commande.
+"""Interface en ligne de commande du banc (sur Harbor).
 
-Exemples :
-  python -m bench run --dry-run                        # smoke test (driver mock)
-  python -m bench run --model onyxia/qwen3 --seeds 3   # vrais modeles (opencode requis)
-  python -m bench run --configs C0,C4                   # suite `context` (defaut)
-  python -m bench run --suite all --configs C0,C4       # les 17 taches
-  python -m bench run --tasks t10_diag_403 --configs C0,C4
-  python -m bench regrade runs/bench-20260902-044546   # re-noter un run sans relancer
-  python -m bench list
+    bench list                                    # taches et barreaux
+    bench job --agent opencode --configs C0,C4    # config d'un job Harbor (une campagne)
+    HARBOR_TELEMETRY=off harbor run -c job-configs/<job>.yaml --plugin ...   # cf. la sortie de bench job
+    bench ingest jobs/<job>                       # job Harbor -> runs/<job>/{summary.json,report.md}
+    bench compare runs/a runs/b                   # runs (agent x modele) cote a cote
+    bench preflight --agent claude --model claude-opus-5-5
+
+Imports de Harbor a l'interieur des commandes : `bench list` / `compare` n'en dependent pas.
 """
 from __future__ import annotations
 
@@ -16,37 +16,10 @@ import datetime as dt
 import os
 from pathlib import Path
 
-from bench import k8s
-from bench.agents import AGENTS, make_driver
-from bench.cellenv import GIT_IDENTITY_META
-from bench.claude_driver import DEFAULT_POD_CLAUDE_VERSION
-from bench.configs import load_ladder
-from bench.mlflow_logging import HAS_MLFLOW, make_logger
-from bench.opencode_driver import MockOpenCodeDriver, PodOpenCodeDriver
-from bench.registry import discover_tasks
-from bench.runner import DEFAULT_MAX_CONSECUTIVE_FAILURES
-from bench.schema import AXES
-
-try:
-    import subprocess as _sp
-    GIT_COMMIT = _sp.run(["git", "-C", str(Path(__file__).resolve().parent.parent),
-                          "rev-parse", "--short", "HEAD"], capture_output=True,
-                         text=True).stdout.strip() or "?"
-except Exception:  # pragma: no cover
-    GIT_COMMIT = "?"
-
 REPO = Path(__file__).resolve().parent.parent
 CONFIGS_DIR = REPO / "configs"
 TASKS_DIR = REPO / "tasks"
-_SA_NAMESPACE_FILE = Path("/var/run/secrets/kubernetes.io/serviceaccount/namespace")
-
-
-def _detect_namespace(explicit: str | None) -> str | None:
-    if explicit:
-        return explicit
-    if _SA_NAMESPACE_FILE.is_file():
-        return _SA_NAMESPACE_FILE.read_text(encoding="utf-8").strip()
-    return os.environ.get("KUBERNETES_NAMESPACE")
+SUITES = ["context", "model", "candidate", "all"]
 
 
 def _load_dotenv(path: Path) -> None:
@@ -64,40 +37,97 @@ def _load_dotenv(path: Path) -> None:
             os.environ[key] = value
 
 
-def _csv(s: str) -> list[str]:
-    return [x.strip() for x in s.split(",") if x.strip()]
+def cmd_list(args) -> None:
+    from bench.harbor.jobgen import select_tasks
+    from bench.layers import load_ladder
+    from bench.registry import discover_tasks
 
-
-def select_tasks(all_tasks: dict, tasks_arg: str | None, suite: str) -> list:
-    """Taches a lancer. `--tasks` explicite prime toujours ; sinon on filtre par suite.
-
-    Le defaut est la suite `context` : sur le run qwen3-6-all (17 taches x C0/C4 x 5 seeds),
-    le delta apparie valait +0.27 IC95 [+0.06, +0.48] sur ces taches et -0.04 sur les autres,
-    pour +0.04 non significatif sur l'ensemble. Lancer les 17 par defaut revenait a noyer le
-    signal qu'on cherche a mesurer sous des taches ou les deux configs sont a egalite.
-    """
-    if tasks_arg and tasks_arg != "all":
-        return [all_tasks[t] for t in _csv(tasks_arg)]
-    if tasks_arg == "all" or suite == "all":
-        return list(all_tasks.values())
-    chosen = [t for t in all_tasks.values() if t.suite == suite]
-    if not chosen:
-        raise SystemExit(f"aucune tache dans la suite '{suite}' "
-                         f"(suites presentes : {sorted({t.suite for t in all_tasks.values()})})")
-    return chosen
-
-
-def cmd_list(args):
-    tasks = discover_tasks(TASKS_DIR)
+    try:
+        shown = select_tasks(discover_tasks(TASKS_DIR), None, args.suite)
+    except ValueError as e:
+        raise SystemExit(str(e)) from e
     base, configs = load_ladder(CONFIGS_DIR)
-    suite = getattr(args, "suite", "all")
-    shown = select_tasks(tasks, None, suite)
-    print(f"Tasks (suite={suite}) :")
+    print(f"Tasks (suite={args.suite}) :")
     for t in sorted(shown, key=lambda t: t.id):
         print(f"  - {t.id:22s} suite={t.suite:8s} tags={t.tags}")
     print(f"\nConfigs (base={base}) :")
     for c in configs.values():
         print(f"  - {c.id:3s} layers={c.layers}")
+
+
+def cmd_job(args) -> None:
+    import yaml
+
+    from bench.harbor.jobgen import build_jobs, command, secret_keys, select_tasks
+    from bench.layers import load_ladder
+    from bench.registry import discover_tasks
+
+    tasks_dir = Path(args.tasks_dir).resolve()
+    try:
+        tasks = select_tasks(discover_tasks(tasks_dir), args.tasks, args.suite)
+    except ValueError as e:
+        raise SystemExit(str(e)) from e
+    _, ladder = load_ladder(CONFIGS_DIR)
+    configs = [c.strip() for c in args.configs.split(",") if c.strip()]
+    if unknown := [c for c in configs if c not in ladder]:
+        raise SystemExit(f"barreaux inconnus : {', '.join(unknown)} ({', '.join(ladder)})")
+    if args.agent == "claude" and not args.model:
+        raise SystemExit("--model est requis avec --agent claude (ex. claude-opus-5-5)")
+    model = args.model or "onyxia/qwen4-35b-moe"
+    name = args.name or dt.datetime.now(dt.UTC).strftime(f"{args.agent}-%Y%m%d-%H%M%S")
+    kwargs: dict = {}
+    if args.sandbox == "k8s":
+        kwargs = {"cpu_request": args.cpu_request, "mem_request": args.mem_request,
+                  "cpu_limit": args.cpu_limit, "mem_limit": args.mem_limit}
+        if args.namespace:
+            kwargs["namespace"] = args.namespace
+        if args.trial_image:
+            kwargs["image"] = args.trial_image
+    jobs = build_jobs(name=name, agent=args.agent, model=model, configs=configs, tasks=tasks,
+                      tasks_dir=tasks_dir, seeds=args.seeds, workers=args.workers,
+                      sandbox=args.sandbox, jobs_dir=Path(args.jobs_dir).resolve(),
+                      sandbox_kwargs=kwargs)
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for cfg in jobs:
+        path = out_dir / f"{cfg['job_name']}.yaml"
+        path.write_text(yaml.safe_dump(cfg, sort_keys=False, allow_unicode=True),
+                        encoding="utf-8")
+        ids = cfg["datasets"][0]["task_names"]
+        print(f"{path} : {len(ids)} tache(s) x {len(configs)} barreau(x) x {args.seeds} "
+              f"seed(s), modele {cfg['agents'][0]['model_name']}")
+        print(f"  {command(path, ingest_dir=Path(args.ingest_dir) if args.ingest_dir else None)}")
+    missing = sorted({k for cfg in jobs
+                      for k in secret_keys(args.agent, cfg["agents"][0]["model_name"])
+                      if not os.environ.get(k)})
+    if missing:
+        print(f"[attention] a exporter avant `harbor run` : {', '.join(missing)}")
+
+
+def cmd_ingest(args) -> None:
+    from bench.harbor.ingest import ingest
+
+    job_dir = Path(args.job_dir)
+    out = Path(args.out) if args.out else REPO / "runs" / job_dir.name
+    summary = ingest(job_dir, Path(args.tasks_dir), out, low=args.low, high=args.high)
+    print(f"{summary['n_valid']}/{summary['n_cells']} essais valides -> {out}")
+    for w in summary.get("ingest_warnings", []):
+        print(f"[attention] {w}")
+    if args.mlflow:
+        from bench.harbor.mlflow_log import log_job
+        run_id = log_job(summary, out, job_dir, experiment=args.experiment)
+        print(f"[mlflow] run parent {run_id}")
+
+
+def cmd_compare(args) -> None:
+    from bench.compare import load_run, render
+    runs = [load_run(Path(d)) for d in args.run_dirs]
+    md = render(runs, low=args.low, high=args.high)
+    if args.out:
+        Path(args.out).write_text(md, encoding="utf-8")
+        print(f"comparaison -> {args.out}")
+    else:
+        print(md)
 
 
 def _apply_custom_endpoint(args) -> str | None:
@@ -121,184 +151,7 @@ def _apply_custom_endpoint(args) -> str | None:
     return args.model if args.model.startswith("custom/") else f"custom/{args.model}"
 
 
-def _pod_secret_data(agent: str, model: str = "") -> dict[str, str]:
-    """Variables d'environnement poussees dans le pod via le Secret du run : le strict
-    necessaire pour que l'agent appelle son modele, rien d'autre (cf. README, "Identifiants")."""
-    if agent == "claude":
-        token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
-        if not token:
-            raise SystemExit("CLAUDE_CODE_OAUTH_TOKEN manquant : requis pour --agent claude "
-                             "avec --isolation pod (le generer avec `claude setup-token`, puis "
-                             "l'exporter ou le mettre dans .env)")
-        data = {"CLAUDE_CODE_OAUTH_TOKEN": token}
-        if os.environ.get("ANTHROPIC_API_KEY"):
-            data["ANTHROPIC_API_KEY"] = os.environ["ANTHROPIC_API_KEY"]
-        return data
-    if model.startswith("custom/"):
-        data = {k: os.environ.get(k) for k in ("OPENCODE_CUSTOM_BASE_URL", "OPENCODE_CUSTOM_API_KEY")}
-        if not all(data.values()):
-            raise SystemExit("--base-url (et la cle, cf. --api-key-env) requis pour un modele custom/*")
-        return data
-    base_url = os.environ.get("OPENCODE_ONYXIA_BASE_URL")
-    api_key = os.environ.get("OPENCODE_ONYXIA_API_KEY")
-    if not base_url or not api_key:
-        raise SystemExit("OPENCODE_ONYXIA_BASE_URL/OPENCODE_ONYXIA_API_KEY manquants "
-                         "(.env) : requis pour creer le Secret k8s des cellules")
-    return {"OPENCODE_ONYXIA_BASE_URL": base_url, "OPENCODE_ONYXIA_API_KEY": api_key}
-
-
-def _build_pod_driver(args, tasks, run_id: str):
-    """Renvoie (driver, cleanup) : `cleanup()` supprime le Secret cree pour ce run."""
-    namespace = _detect_namespace(args.pod_namespace)
-    if not namespace:
-        raise SystemExit("namespace k8s introuvable (auto-detection echouee) : "
-                         "passe --pod-namespace explicitement")
-    secret_data = _pod_secret_data(args.agent, getattr(args, "model", None) or "")
-
-    max_age = args.pod_orphan_max_age_s or (2 * max((t.timeout_s for t in tasks), default=900))
-    print(f"[pod] menage des jobs/secrets abandonnes (namespace={namespace}, "
-          f"age > {max_age:.0f}s)...")
-    k8s.sweep_orphans(namespace, run_id, max_age)
-
-    secret_name = f"bench-creds-{k8s.sanitize_label(run_id)}"
-    secret_manifest = k8s.build_secret_manifest(
-        name=secret_name, namespace=namespace, run_id=run_id, string_data=secret_data)
-    k8s.kubectl_apply(secret_manifest)
-
-    resources = {
-        "requests": {"cpu": args.pod_cpu_request, "memory": args.pod_mem_request},
-        "limits": {"cpu": args.pod_cpu_limit, "memory": args.pod_mem_limit},
-    }
-    kwargs = dict(image=args.pod_image, namespace=namespace, secret_name=secret_name,
-                  run_id=run_id, resources=resources, ready_timeout_s=args.pod_ready_timeout_s,
-                  ready_retries=args.pod_ready_retries)
-    if args.agent == "claude":
-        from bench.claude_driver import PodClaudeDriver
-        driver = PodClaudeDriver(**kwargs, claude_version=args.pod_claude_version,
-                                 install_cmd=args.pod_claude_install_cmd)
-    else:
-        driver = PodOpenCodeDriver(**kwargs)
-    return driver, lambda: k8s.delete("secret", secret_name, namespace)
-
-
-def cmd_run(args):
-    all_tasks = discover_tasks(TASKS_DIR)
-    base, all_configs = load_ladder(CONFIGS_DIR)
-
-    tasks = select_tasks(all_tasks, args.tasks, args.suite)
-    config_ids = _csv(args.configs)
-    configs = [all_configs[c] for c in config_ids]
-
-    run_name = args.run_name or dt.datetime.now().strftime("bench-%Y%m%d-%H%M%S")
-    out_dir = Path(args.out) if args.out else (REPO / "runs" / run_name)
-
-    if args.agent == "claude":
-        if args.dry_run:
-            raise SystemExit("--dry-run n'a pas de driver mock pour --agent claude")
-        if not args.model:
-            raise SystemExit("--model est requis avec --agent claude (ex. claude-opus-5-5)")
-    args.model = _apply_custom_endpoint(args) or args.model or "onyxia/qwen4-35b-moe"
-
-    # Pre-controle AVANT de creer le moindre Secret/Job : un modele mal nomme ou une cle refusee
-    # donnent 50 cellules identiques (1 tour, 0 token) qu'on ne decouvre qu'a la fin.
-    if not args.dry_run and not args.no_preflight:
-        from bench.preflight import run_preflight
-        pre = run_preflight(args.agent, args.model)
-        print(f"[preflight] {'OK' if pre.ok else 'ECHEC'} : {pre.message}")
-        if not pre.ok:
-            raise SystemExit(f"pre-controle echoue pour --agent {args.agent} --model {args.model} "
-                             "(--no-preflight pour passer outre)")
-
-    cleanup = None
-    if args.dry_run:
-        driver = MockOpenCodeDriver()
-    elif args.isolation == "pod":
-        driver, cleanup = _build_pod_driver(args, tasks, run_name)
-    else:
-        driver = make_driver(args.agent)
-
-    logger = make_logger(REPO, args.experiment, run_name,
-                         enabled=not args.no_mlflow)
-    if not args.no_mlflow and not HAS_MLFLOW:
-        print("[info] mlflow non installe -> journalisation desactivee "
-              "(pip install mlflow pour l'activer)")
-
-    meta = {"suite": "explicite (--tasks)" if args.tasks else args.suite,
-            "isolation": "mock" if args.dry_run else args.isolation, "workers": args.workers,
-            "pod_image": args.pod_image if args.isolation == "pod" else None,
-            "claude_version": (args.pod_claude_version if args.agent == "claude"
-                               and args.isolation == "pod" else None),
-            "harness_commit": GIT_COMMIT, "git_identity": GIT_IDENTITY_META}
-
-    print(f"agent={args.agent} driver={driver.name} model={args.model} seeds={args.seeds} "
-          f"workers={args.workers} suite={meta['suite']} "
-          f"tasks={[t.id for t in tasks]} configs={config_ids}")
-    print(f"sortie -> {out_dir}\n")
-    try:
-        from bench.runner import run_benchmark
-        summary = run_benchmark(tasks, configs, base, CONFIGS_DIR, args.model, args.seeds,
-                                driver, out_dir, logger, workers=args.workers, meta=meta,
-                                agent=args.agent,
-                                max_consecutive_failures=args.max_consecutive_failures)
-    finally:
-        if cleanup:
-            cleanup()
-    _print_summary(summary, out_dir)
-    aborted = (summary.get("meta") or {}).get("aborted")
-    if aborted:
-        raise SystemExit(f"run interrompu : {aborted['reason']} ({aborted['cells_skipped']} cellules "
-                         f"non lancees). Dernier message : {aborted['last_message']}")
-
-
-def _print_summary(summary, out_dir: Path):
-    print("\n=== Fiabilite par config (cellules valides / total, taux de timeout) ===")
-    for cfg, rel in summary.get("reliability", {}).items():
-        tr = rel.get("timeout_rate")
-        print(f"  {cfg}: {rel['n_valid']}/{rel['n_cells']} valides, statuts={rel['status_counts']}, "
-              f"timeout={tr:.0%}" if tr is not None else
-              f"  {cfg}: {rel['n_valid']}/{rel['n_cells']} valides, statuts={rel['status_counts']}")
-    print("\n=== Moyennes par config (cellules valides) ===")
-    for cfg, axes in summary["mean_by_config"].items():
-        line = " ".join(f"{a}={axes.get(a):.2f}" for a in AXES + ["combined"]
-                        if axes.get(a) is not None)
-        ci = summary.get("ci_by_config", {}).get(cfg)
-        ci_txt = f"  IC95 combined/cellule [{ci['ci95'][0]:.2f}, {ci['ci95'][1]:.2f}]" if ci else ""
-        print(f"  {cfg}: {line}{ci_txt}")
-    if summary["delta_by_axis"]:
-        cmp = summary["compared"]
-        print(f"\n=== Delta {cmp['high']} - {cmp['low']} (l'apport du contexte) ===")
-        for axis, d in summary["delta_by_axis"].items():
-            print(f"  {axis:11s} {d:+.2f}")
-        dp = summary.get("delta_combined_paired")
-        if dp:
-            print(f"  combined apparie : {dp['mean']:+.2f} IC95 [{dp['ci95'][0]:+.2f}, "
-                  f"{dp['ci95'][1]:+.2f}] (n={dp['n']} paires)")
-    print(f"\nrapport complet : {out_dir/'summary.json'}")
-
-
-def cmd_regrade(args):
-    from bench.runner import regrade_run
-    run_dir = Path(args.run_dir)
-    if not (run_dir / "summary.json").is_file():
-        raise SystemExit(f"{run_dir} ne contient pas de summary.json")
-    tasks = discover_tasks(TASKS_DIR)
-    out_dir = Path(args.out) if args.out else None
-    summary = regrade_run(run_dir, tasks, out_dir)
-    _print_summary(summary, out_dir or (run_dir / "regrade"))
-
-
-def cmd_compare(args):
-    from bench.compare import load_run, render
-    runs = [load_run(Path(d)) for d in args.run_dirs]
-    md = render(runs, low=args.low, high=args.high)
-    if args.out:
-        Path(args.out).write_text(md, encoding="utf-8")
-        print(f"comparaison -> {args.out}")
-    else:
-        print(md)
-
-
-def cmd_preflight(args):
+def cmd_preflight(args) -> None:
     from bench.preflight import run_preflight
     model = (_apply_custom_endpoint(args) or args.model
              or ("onyxia/qwen4-35b-moe" if args.agent == "opencode" else None))
@@ -310,109 +163,51 @@ def cmd_preflight(args):
     raise SystemExit(0 if res.ok else 1)
 
 
-def _add_endpoint_args(sp):
-    sp.add_argument("--base-url", default=None,
-                    help="endpoint OpenAI-compatible ad hoc (ex. https://host/v1) : --model donne "
-                         "alors le nom du modele sur cet endpoint, sans rien declarer au prealable")
-    sp.add_argument("--api-key-env", default="OPENCODE_ONYXIA_API_KEY",
-                    help="variable d'environnement contenant la cle de l'endpoint --base-url "
-                         "(defaut OPENCODE_ONYXIA_API_KEY)")
-
-
-def main(argv=None):
-    _load_dotenv(REPO / ".env")
-    p = argparse.ArgumentParser(prog="bench", description="Benchmark opencode-onyxia")
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="bench", description="Benchmark opencode-onyxia sur Harbor")
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    pr = sub.add_parser("run", help="lancer le benchmark")
-    pr.add_argument("--tasks", default=None,
-                    help="ids separes par des virgules, ou 'all'. Prime sur --suite.")
-    pr.add_argument("--suite", default="context", choices=["context", "model", "candidate", "all"],
-                    help="jeu de taches (defaut : context). `context` = les taches dont "
-                         "l'enonce tait la convention que les couches fournissent, donc celles "
-                         "qui mesurent l'apport du contexte ; `model` = celles qui mesurent la "
-                         "competence du modele ; `candidate` = taches en cours de pilotage, pas "
-                         "encore admises dans `context` ; `all` = toutes.")
-    pr.add_argument("--configs", default="C0,C4", help="ids de config, ex. C0,C4")
-    pr.add_argument("--agent", choices=AGENTS, default="opencode",
-                    help="agent pilote : opencode (defaut) ou claude (`claude -p`, modele "
-                         "frontier de reference ; les couches sont traduites, cf. bench/agents.py)")
-    _add_endpoint_args(pr)
-    pr.add_argument("--model", default=None,
-                    help="opencode : provider/model (defaut onyxia/qwen4-35b-moe) ; "
-                         "claude : identifiant de modele Claude (obligatoire)")
-    pr.add_argument("--seeds", type=int, default=3)
-    pr.add_argument("--workers", type=int, default=4,
-                    help="cellules executees en parallele (defaut : 4). Chaque worker "
-                         "correspond a un process `opencode` concurrent (ou, en "
-                         "--isolation pod, un Job/pod k8s concurrent en plus de son "
-                         "cout en ressources - dimensionner avec --pod-cpu-request/"
-                         "--pod-mem-request x --workers face au quota du namespace) "
-                         "et sollicite le endpoint LLM partage en proportion")
-    pr.add_argument("--dry-run", action="store_true", help="driver mock (sans vrai modele)")
-    pr.add_argument("--isolation", choices=["process", "pod"], default="process",
-                    help="process = sous-processus local (defaut) ; "
-                         "pod = Job Kubernetes ephemere par cellule (isolation stricte)")
-    pr.add_argument("--pod-image", default=k8s.DEFAULT_POD_IMAGE,
-                    help="image conteneur pour --isolation pod (defaut : %(default)s = image Onyxia "
-                         "R + Python + opencode, plus claude et les bibliotheques des taches ; "
-                         "paquet GHCR public). Doit contenir `tar` ; `opencode` pour --agent "
-                         "opencode ; pour --agent claude, `claude` ou de quoi l'installer au "
-                         "demarrage du pod (`curl` et `bash`)")
-    pr.add_argument("--pod-namespace", default=None,
-                    help="namespace k8s (defaut : auto-detecte depuis le pod courant)")
-    pr.add_argument("--pod-cpu-request", default="500m")
-    pr.add_argument("--pod-mem-request", default="1Gi")
-    pr.add_argument("--pod-cpu-limit", default="2")
-    pr.add_argument("--pod-mem-limit", default="4Gi")
-    pr.add_argument("--pod-ready-timeout-s", type=int, default=180,
-                    help="attente max du pod Ready par tentative (defaut 180)")
-    pr.add_argument("--pod-ready-retries", type=int, default=1,
-                    help="nouvelles tentatives de creation du Job si le pod n'est jamais pret "
-                         "(defaut 1 ; le diagnostic k8s est ecrit dans <cellule>/k8s_failure.txt)")
-    pr.add_argument("--pod-claude-version", default=DEFAULT_POD_CLAUDE_VERSION,
-                    help="--agent claude --isolation pod : version de Claude Code installee au "
-                         "demarrage du pod si absente (installeur officiel claude.ai) : X.Y.Z, "
-                         f"`stable` ou `latest` (defaut {DEFAULT_POD_CLAUDE_VERSION}, la version "
-                         "testee ; `latest` fait deriver les runs entre eux)")
-    pr.add_argument("--pod-claude-install-cmd", default=None,
-                    help="commande shell d'installation de claude dans le pod, a la place de "
-                         "`curl -fsSL https://claude.ai/install.sh | bash -s <version>` (miroir "
-                         "interne...) ; le binaire doit se retrouver dans $HOME/.local/bin ou "
-                         "dans le PATH")
-    pr.add_argument("--pod-orphan-max-age-s", type=float, default=None,
-                    help="age (s) au-dela duquel un job/secret d'un AUTRE run est balaye au "
-                         "demarrage (defaut : 2x le plus grand timeout de tache selectionnee)")
-    pr.add_argument("--no-preflight", action="store_true",
-                    help="ne pas verifier avant le run que l'agent repond avec ce modele et ces "
-                         "identifiants (un appel minuscule)")
-    pr.add_argument("--max-consecutive-failures", type=int,
-                    default=DEFAULT_MAX_CONSECUTIVE_FAILURES,
-                    help="arreter le run apres N cellules perdues d'affilee sans aucun token "
-                         "(modele mal nomme, jeton refuse, quota atteint...) ; 0 = jamais "
-                         "(defaut %(default)s, au-dessus de --workers)")
-    pr.add_argument("--no-mlflow", action="store_true")
-    pr.add_argument("--experiment", default="opencode-onyxia-bench")
-    pr.add_argument("--run-name", default=None)
-    pr.add_argument("--out", default=None)
-    pr.set_defaults(func=cmd_run)
-
-    pl = sub.add_parser("list", help="lister tasks et configs")
-    pl.add_argument("--suite", default="all", choices=["context", "model", "candidate", "all"])
+    pl = sub.add_parser("list", help="lister taches et barreaux")
+    pl.add_argument("--suite", default="all", choices=SUITES)
     pl.set_defaults(func=cmd_list)
 
-    pg = sub.add_parser("regrade", help="re-noter un run existant (graders/parseur a jour) "
-                                        "sans relancer les agents")
-    pg.add_argument("run_dir", help="ex. runs/bench-20260902-044546")
-    pg.add_argument("--out", default=None, help="dossier de sortie (defaut : <run_dir>/regrade)")
-    pg.set_defaults(func=cmd_regrade)
+    pj = sub.add_parser("job", help="generer la config d'un job Harbor (une campagne)")
+    pj.add_argument("--agent", choices=["opencode", "claude"], default="opencode")
+    pj.add_argument("--model", default=None,
+                    help="defaut onyxia/qwen4-35b-moe (opencode) ; requis pour claude")
+    pj.add_argument("--configs", default="C0,C4", help="barreaux, ex. C0,C4")
+    pj.add_argument("--suite", default="context", choices=SUITES,
+                    help="jeu de taches (defaut : context). `context` = les taches dont "
+                         "l'enonce tait la convention que les couches fournissent ; `model` = "
+                         "competence du modele ; `candidate` = taches en pilotage ; `all`.")
+    pj.add_argument("--tasks", default=None, help="liste explicite (prime sur --suite) ou all")
+    pj.add_argument("--seeds", type=int, default=3)
+    pj.add_argument("--workers", type=int, default=4, help="essais simultanes")
+    pj.add_argument("--sandbox", choices=["k8s", "local"], default="k8s")
+    pj.add_argument("--namespace", default=None)
+    pj.add_argument("--cpu-request", default="500m")
+    pj.add_argument("--mem-request", default="2Gi")
+    pj.add_argument("--cpu-limit", default="2")
+    pj.add_argument("--mem-limit", default="8Gi")
+    pj.add_argument("--trial-image", default=None,
+                    help="image des pods d'essai (k8s) ; defaut : celle de chaque task.toml")
+    pj.add_argument("--name", default=None, help="nom du job (et run_id k8s) ; unique")
+    pj.add_argument("--tasks-dir", default=str(TASKS_DIR))
+    pj.add_argument("--jobs-dir", default=str(REPO / "jobs"))
+    pj.add_argument("--out", default=str(REPO / "job-configs"))
+    pj.add_argument("--ingest-dir", default=str(REPO / "runs"),
+                    help="ingestion en fin de job vers <dossier>/<job> ('' : non)")
+    pj.set_defaults(func=cmd_job)
 
-    pp = sub.add_parser("preflight", help="verifier qu'un agent repond avec ce modele et ces "
-                                          "identifiants, sans lancer de run")
-    pp.add_argument("--agent", choices=AGENTS, default="opencode")
-    pp.add_argument("--model", default=None)
-    _add_endpoint_args(pp)
-    pp.set_defaults(func=cmd_preflight)
+    pi = sub.add_parser("ingest", help="job Harbor -> summary.json + report.md (+ MLflow)")
+    pi.add_argument("job_dir", help="ex. jobs/opencode-20261216-101500")
+    pi.add_argument("--out", default=None, help="defaut : runs/<job>")
+    pi.add_argument("--tasks-dir", default=str(TASKS_DIR))
+    pi.add_argument("--low", default="C0")
+    pi.add_argument("--high", default="C4")
+    pi.add_argument("--mlflow", action="store_true", help="journaliser dans MLflow")
+    pi.add_argument("--experiment", default="opencode-onyxia-bench")
+    pi.set_defaults(func=cmd_ingest)
 
     pc = sub.add_parser("compare", help="comparer des runs (agent x modele) cote a cote")
     pc.add_argument("run_dirs", nargs="+", help="dossiers de run ; le premier sert de reference")
@@ -421,10 +216,22 @@ def main(argv=None):
     pc.add_argument("--out", default=None, help="fichier Markdown de sortie (defaut : stdout)")
     pc.set_defaults(func=cmd_compare)
 
-    from bench.harbor.cli import add_parsers as add_harbor_parsers
-    add_harbor_parsers(sub)      # bench job / bench ingest (banc sur Harbor)
+    pp = sub.add_parser("preflight", help="verifier qu'un agent repond avec ce modele et ces "
+                                          "identifiants, sans lancer de run")
+    pp.add_argument("--agent", choices=["opencode", "claude"], default="opencode")
+    pp.add_argument("--model", default=None)
+    pp.add_argument("--base-url", default=None,
+                    help="endpoint OpenAI-compatible ad hoc (ex. https://host/v1) : --model donne "
+                         "alors le nom du modele sur cet endpoint")
+    pp.add_argument("--api-key-env", default="OPENCODE_ONYXIA_API_KEY",
+                    help="variable contenant la cle de l'endpoint --base-url")
+    pp.set_defaults(func=cmd_preflight)
+    return p
 
-    args = p.parse_args(argv)
+
+def main(argv=None) -> None:
+    _load_dotenv(REPO / ".env")
+    args = build_parser().parse_args(argv)
     args.func(args)
 
 

@@ -49,10 +49,10 @@ def test_visible_output_behaviour_is_unchanged(make_ws):
 
 def test_layer_files_and_tool_caches_are_never_outputs(make_ws):
     skill = ".opencode/skills/x/assets/out.csv"
-    ws = make_ws({".venv/lib/out.csv": "x", "__pycache__/out.csv": "x", ".pytest_cache/out.csv": "x"},
-                 layer={skill: "k,v\nA,1\n"})
+    ws = make_ws({".venv/lib/out.csv": "x", "__pycache__/out.csv": "x", ".pytest_cache/out.csv": "x",
+                  skill: "k,v\nA,1\n"})
     assert outcome.find_outputs(ws, "out.csv") == []
-    ws2 = make_ws({"out.csv": "k,v\nA,1\n"}, layer={skill: "k,v\nZ,9\n"})
+    ws2 = make_ws({"out.csv": "k,v\nA,1\n", skill: "k,v\nZ,9\n"})
     assert [p.name for p in outcome.find_outputs(ws2, "out.csv")] == ["out.csv"]
     assert outcome.find_output(ws2, "out.csv").parent == ws2.resolve()
 

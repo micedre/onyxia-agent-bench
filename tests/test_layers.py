@@ -1,19 +1,14 @@
-"""Rendu des couches C0..C4 dans le dossier de config GLOBAL des agents (bench/layers.py), et
-equivalence avec la disposition projet de l'ancien harnais."""
+"""Rendu des couches C0..C4 dans le dossier de config GLOBAL des agents (bench/layers.py) :
+opencode ($XDG_CONFIG_HOME/opencode) et traduction pour Claude Code (CLAUDE_CONFIG_DIR)."""
 from __future__ import annotations
 
 import json
 import re
-import subprocess
 from pathlib import Path
 
-import pytest
-
-from bench.agents import materialize_claude
-from bench.configs import materialize
+from bench.grading import _is_layer_path
 from bench.layers import (
     OPENCODE_CONFIG,
-    global_rel,
     load_ladder,
     render_claude,
     render_opencode,
@@ -23,13 +18,6 @@ from bench.layers import (
 REPO = Path(__file__).resolve().parent.parent
 CONFIGS = REPO / "configs"
 BASE, LADDER = load_ladder(CONFIGS)
-
-
-def _git_ws(tmp_path: Path, name: str) -> Path:
-    ws = tmp_path / name
-    ws.mkdir()
-    subprocess.run(["git", "init", "-q"], cwd=ws, check=True)
-    return ws
 
 
 def test_c0_is_only_the_base_config(tmp_path):
@@ -73,38 +61,52 @@ def test_custom_provider_reads_env_not_values(tmp_path):
     assert cfg["provider"]["custom"]["models"] == {"mon-modele": {}}
 
 
-@pytest.mark.parametrize("cid", sorted(LADDER))
-def test_opencode_global_equals_legacy_project_layout(tmp_path, cid):
-    """Meme contenu que l'ancien harnais, seuls les chemins changent (`.opencode/x` -> `x`) :
-    l'effet mesure par l'echelle ne bouge que par l'emplacement, pas par le contenu."""
-    dest = tmp_path / "global"
-    written = render_opencode(LADDER[cid], CONFIGS, BASE, dest, model="onyxia/m")
-    ws = _git_ws(tmp_path, "ws")
-    materialize(LADDER[cid], CONFIGS, BASE, ws, model="onyxia/m")
-    legacy = json.loads((ws / ".bench_layer_files.json").read_text())
-    assert {global_rel(Path(rel)).as_posix(): h for rel, h in legacy.items()} == written
+def test_custom_provider_in_c4_drives_the_build_agent(tmp_path):
+    render_opencode(LADDER["C4"], CONFIGS, BASE, tmp_path / "oc", model="custom/foo")
+    text = (tmp_path / "oc" / OPENCODE_CONFIG).read_text()
+    cfg = json.loads(text)
+    assert cfg["provider"]["custom"]["models"] == {"foo": {}}
+    assert cfg["model"] == "custom/foo" and cfg["agent"]["build"]["model"] == "custom/foo"
+    assert "{env:OPENCODE_CUSTOM_BASE_URL}" in text          # jamais la valeur de la cle
 
 
-@pytest.mark.parametrize("cid", sorted(LADDER))
-def test_claude_global_equals_legacy_project_layout(tmp_path, cid):
-    written = render_claude(LADDER[cid], CONFIGS, tmp_path / "cfg")
-    ws = _git_ws(tmp_path, "ws")
-    materialize_claude(LADDER[cid], CONFIGS, ws)
-    legacy = json.loads((ws / ".bench_layer_files.json").read_text())
-    assert {rel.removeprefix(".claude/"): h for rel, h in legacy.items()} == written
+def test_claude_c0_is_bare(tmp_path):
+    dest = tmp_path / "cfg"
+    assert list(render_claude(LADDER["C0"], CONFIGS, dest)) == ["settings.json"]
+    perms = json.loads((dest / "settings.json").read_text())["permissions"]
+    assert "Bash" in perms["allow"] and "WebFetch" in perms["deny"]
 
 
 def test_claude_c4_translation(tmp_path):
     dest = tmp_path / "cfg"
     written = render_claude(LADDER["C4"], CONFIGS, dest)
     assert {"CLAUDE.md", "settings.json"} <= set(written)
-    assert any(rel.startswith("skills/") for rel in written)
-    assert any(rel.startswith("agents/") for rel in written)
-    assert "{file:" not in (dest / "CLAUDE.md").read_text()
+    claude_md = (dest / "CLAUDE.md").read_text()
+    assert "Onyxia" in claude_md                       # AGENTS.md
+    assert "{file:" not in claude_md                   # prompt de build resolu
+    assert len(list(dest.glob("skills/*/SKILL.md"))) >= 10
+    agents = {p.stem for p in dest.glob("agents/*.md")}
+    assert {"python-ds", "r-ds", "mlops", "reviewer", "dataviz-vision"} <= agents
+    assert "build" not in agents and "plan" not in agents
+    rev = (dest / "agents" / "reviewer.md").read_text()
+    assert rev.startswith("---\nname: reviewer\n") and "tools: Read, Grep, Glob, Bash" in rev
+    assert "{file:" not in rev
     perms = json.loads((dest / "settings.json").read_text())["permissions"]
-    assert "Bash" not in perms["allow"]           # `*: ask` de C4 : pas de Bash nu
+    # `*: ask` -> plus de Bash nu ; ask/deny nommes -> deny ; allow nommes conserves
+    assert "Bash" not in perms["allow"]
+    assert "Bash(git *)" in perms["allow"] and "Bash(uv *)" in perms["allow"]
+    assert "Bash(git push*)" in perms["deny"] and "Bash(rm *)" in perms["deny"]
     assert {"WebFetch", "WebSearch"} <= set(perms["deny"])
     assert {"Skill", "Task"} <= set(perms["allow"])
+
+
+def test_layer_files_copied_into_a_workspace_are_never_deliverables(tmp_path):
+    """Un agent qui recopie sa config dans le workspace ne produit pas de livrable pour autant."""
+    claude = render_claude(LADDER["C4"], CONFIGS, tmp_path / "cl")
+    opencode = render_opencode(LADDER["C4"], CONFIGS, BASE, tmp_path / "oc")
+    for rel in [*(f".claude/{r}" for r in claude), *(f".opencode/{r}" for r in opencode)]:
+        assert _is_layer_path(Path(rel)), rel
+    assert _is_layer_path(Path("CLAUDE.md")) and _is_layer_path(Path("AGENTS.md"))
 
 
 def test_tree_digest_tracks_content(tmp_path):

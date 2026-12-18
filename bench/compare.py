@@ -1,6 +1,6 @@
 """Comparaison de plusieurs runs (agent x modele) : `bench compare runs/A runs/B ...`.
 
-Chaque run est un `summary.json` produit par `bench run` (un agent, un modele, des configs).
+Chaque run est un `summary.json` produit par `bench ingest` (un agent, un modele, des configs).
 On y lit, par bras (run, config) : le score combine moyen (IC95 bootstrap sur les cellules), le
 delta apparie contexte (config haute - config basse) par run, et le cout. Entre runs, la
 difference de deux bras est calculee sur les moyennes PAR TACHE (et non par (tache, seed) : le

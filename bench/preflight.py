@@ -74,19 +74,46 @@ def _result_event(stdout: str) -> dict | None:
     return found
 
 
-def check_claude(model: str, *, binary: str = "claude", timeout: int = 120) -> PreflightResult:
-    """Un `claude -p` minimal avec les memes options qu'une cellule (config isolee, pas de MCP)."""
-    from bench.claude_driver import build_command, isolated_config_dir, subprocess_env
+def _claude_argv(binary: str, prompt: str, model: str) -> list[str]:
+    """Memes options qu'un essai (bench/harbor/agents.py) : headless, flux json, pas de MCP herite,
+    seule la config du dossier isole (CLAUDE_CONFIG_DIR) compte."""
+    return [binary, "-p", prompt, "--output-format", "stream-json", "--verbose", "--model", model,
+            "--setting-sources", "user", "--strict-mcp-config", "--no-session-persistence"]
 
+
+def _claude_config_dir() -> str:
+    """CLAUDE_CONFIG_DIR temporaire (sans les skills/CLAUDE.md de ~/.claude). Sans
+    ANTHROPIC_API_KEY ni CLAUDE_CODE_OAUTH_TOKEN, recopie les identifiants OAuth."""
+    d = tempfile.mkdtemp(prefix="bench-claude-")
+    if not (os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")):
+        cred = Path.home() / ".claude" / ".credentials.json"
+        if cred.is_file():
+            shutil.copy2(cred, Path(d) / ".credentials.json")
+    return d
+
+
+def _claude_env(config_dir: str, workspace: str) -> dict[str, str]:
+    """Environnement du processus, sans le contexte d'une session Claude Code parente (mais avec
+    le jeton OAuth), et CLAUDE_CONFIG_DIR isole."""
+    env = {k: v for k, v in os.environ.items()
+           if not ((k.startswith("CLAUDE_CODE_") and k != "CLAUDE_CODE_OAUTH_TOKEN")
+                   or k in ("CLAUDECODE", "CLAUDE_PID"))}
+    env["PWD"] = workspace
+    env["CLAUDE_CONFIG_DIR"] = config_dir
+    return env
+
+
+def check_claude(model: str, *, binary: str = "claude", timeout: int = 120) -> PreflightResult:
+    """Un `claude -p` minimal avec les memes options qu'un essai (config isolee, pas de MCP)."""
     if shutil.which(binary) is None:
         return PreflightResult(True, f"`{binary}` absent de cette machine : pre-controle ignore "
                                "(les cellules s'executent ailleurs)", skipped=True)
-    cfg_dir = isolated_config_dir()
+    cfg_dir = _claude_config_dir()
     work = tempfile.mkdtemp(prefix="bench-preflight-")
     try:
-        r = subprocess.run(build_command(binary, "Reponds uniquement par le mot OK.", model),
-                           cwd=work, env=subprocess_env(cfg_dir, Path(work)), capture_output=True,
-                           text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        r = subprocess.run(_claude_argv(binary, "Reponds uniquement par le mot OK.", model),
+                           cwd=work, env=_claude_env(cfg_dir, work), capture_output=True,
+                           text=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False)
     except subprocess.TimeoutExpired:
         return PreflightResult(False, f"`claude` n'a pas repondu en {timeout} s (reseau ? "
                                "api.anthropic.com joignable ?)")

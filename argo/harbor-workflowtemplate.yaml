@@ -1,6 +1,6 @@
 # WorkflowTemplate : une campagne du banc sur Harbor (docs/harbor-rewrite-plan.md, phase 5).
 #
-#   kubectl apply -f argo/rbac.yaml                         # une fois (memes droits que l'ancien)
+#   kubectl apply -f argo/rbac.yaml                         # une fois
 #   kubectl apply -f argo/harbor-workflowtemplate.yaml
 #   argo submit --from workflowtemplate/onyxia-agent-bench-harbor -p agent=claude -p model=claude-opus-5-5
 #
@@ -10,8 +10,7 @@
 # runs enfants, archive du job - ce pod est ephemere). Chaque essai = un pod agent (Secret de
 # l'agent seul) puis un pod verifier (aucun Secret) crees par le sandbox onyxia-k8s.
 #
-# Coexiste avec l'ancien argo/benchmark-workflowtemplate.yaml jusqu'a la phase 7. Comme lui : les
-# parametres arrivent au script par l'environnement (jamais interpoles dans le shell), et le
+# Les parametres arrivent au script par l'environnement (jamais interpoles dans le shell), et le
 # Secret du namespace (`secret_name`, cf. argo/README.md) n'est lu que par CE pod - le sandbox en
 # recopie les seules cles de l'agent dans un Secret de run monte sur les pods agent.
 apiVersion: argoproj.io/v1alpha1

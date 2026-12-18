@@ -21,12 +21,11 @@ def test_find_ignores_layer_files(make_ws):
     - un biais correle a la config mesuree."""
     template = (REPO / "configs/layers/skills/root" / SKILL_QMD).read_text(encoding="utf-8")
     assert "params:" in template, "fixture du test obsolete : le gabarit n'a plus de params:"
-    ws = make_ws({}, layer={SKILL_QMD: template})
+    ws = make_ws({SKILL_QMD: template})
     assert outcome.find(ws, "*.qmd") is None
     assert deliverable_files(ws, ["*.qmd"]) == []
     # un .qmd reellement produit par l'agent est bien vu
-    ws2 = make_ws({"rapport.qmd": "---\nparams:\n  region: 11\n---\n"},
-                  layer={SKILL_QMD: template})
+    ws2 = make_ws({"rapport.qmd": "---\nparams:\n  region: 11\n---\n", SKILL_QMD: template})
     found = outcome.find(ws2, "*.qmd")
     assert found is not None and found.name == "rapport.qmd"
 

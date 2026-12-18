@@ -14,11 +14,11 @@ def _git(ws: Path, *args):
 @pytest.fixture
 def make_ws(tmp_path):
     """Cree un workspace git : `fixtures` commites, `files` ecrits apres (non suivis), comme
-    runner._init_workspace + un agent qui a produit des fichiers."""
+    bench/workspace.py + un agent qui a produit des fichiers."""
     counter = iter(range(10_000))
 
     def _make(files: dict[str, str], fixtures: dict[str, str] | None = None,
-              commit_agent: bool = False, layer: dict[str, str] | None = None) -> Path:
+              commit_agent: bool = False) -> Path:
         ws = tmp_path / f"cell{next(counter)}" / "ws"
         ws.mkdir(parents=True)
         for rel, content in (fixtures or {}).items():
@@ -28,16 +28,6 @@ def make_ws(tmp_path):
         _git(ws, "init", "-q")
         _git(ws, "add", "-A")
         _git(ws, "commit", "-q", "-m", "fixtures", "--allow-empty")
-        if layer:
-            import hashlib
-            import json
-            manifest = {}
-            for rel, content in layer.items():
-                p = ws / rel
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(content, encoding="utf-8")
-                manifest[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
-            (ws / ".bench_layer_files.json").write_text(json.dumps(manifest))
         for rel, content in files.items():
             p = ws / rel
             p.parent.mkdir(parents=True, exist_ok=True)

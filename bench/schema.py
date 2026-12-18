@@ -115,7 +115,7 @@ class RunResult:
     wall_clock_s: float = 0.0
     files_changed: list[str] = field(default_factory=list)
     error: str | None = None
-    # "ok" | "timeout" | "oom" | "never_ran" | "error" - voir cell_status()
+    # "ok" | "timeout" | "oom" | "never_ran" | "error" (bench/harbor/ingest.py)
     status: str = "ok"
     agent_s: float = 0.0   # duree de l appel agent seul (== wall_clock_s en mode process)
 
@@ -135,28 +135,6 @@ class RunResult:
 # huit rejets de permission, et comme ce sont les garde-fous de C4 qui provoquent ces rejets,
 # l'exclusion penalisait justement la config mesuree (C4 publie a 0.750 au lieu de 0.800).
 VALID_STATUSES = ("ok", "timeout", "agent_error")
-
-
-PULL_FAILED_MARKER = "[PULL WORKSPACE ECHOUE]"
-
-
-def cell_status(run: RunResult) -> str:
-    if PULL_FAILED_MARKER in (run.transcript.raw_stdout or ""):
-        # le workspace de l'agent n'a pas ete recupere : on noterait le workspace pousse, inchange.
-        # Defaut d'infrastructure, jamais un resultat : exclu des moyennes, compte en fiabilite.
-        return "error"
-    if run.error is None:
-        return "ok"
-    if run.timed_out or run.exit_code == 124 or "[TIMEOUT]" in (run.transcript.raw_stdout or ""):
-        return "timeout"
-    if run.exit_code == 137:
-        return "oom"
-    t = run.transcript
-    if not t.events and t.tokens_total == 0:
-        return "never_ran"
-    if t.assistant_turns > 0 and t.tokens_total > 0:
-        return "agent_error"
-    return "error"
 
 
 @dataclass

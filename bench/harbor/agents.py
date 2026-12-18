@@ -15,8 +15,8 @@ trajectoire (`harbor view`). Elles remplacent :
   fournis par Harbor les court-circuitent. stdout -> /logs/agent/bench-transcript.ndjson ET
   diffuse par l'exec (comme l'ancien driver pod), stderr a part ; `bench-agent.json` decrit ce
   que l'agent a recu et comment il s'est termine ;
-* la classification des fins de run, calee sur les statuts de l'ancien harnais
-  (bench/schema.py:cell_status), voir `failure_for()` et `BENCH_ERROR_POLICY`.
+* la classification des fins de run, calee sur les statuts de l'ancien harnais (cell_status,
+  tag legacy-harness-v0), voir `failure_for()` et `BENCH_ERROR_POLICY`.
 
 Aucun identifiant ne passe par ces agents : les cles arrivent dans le pod par le Secret du run
 (`envFrom`), ou par `secret_keys` du sandbox local. Harbor ne resout donc aucune connexion modele

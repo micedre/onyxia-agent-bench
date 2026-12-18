@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from bench.cli import select_tasks
+from bench.harbor.jobgen import select_tasks
 from bench.registry import discover_tasks
 
 REPO = Path(__file__).resolve().parent.parent
@@ -48,9 +48,12 @@ def test_explicit_tasks_win_over_suite():
     assert _ids(select_tasks(TASKS, "all", "context")) == set(TASKS)
 
 
-def test_unknown_suite_is_refused_not_silently_empty():
-    with pytest.raises(SystemExit):
+def test_unknown_suite_or_task_is_refused_not_silently_empty():
+    """Harbor, lui, ignore en silence un filtre qui ne trouve rien tant qu'un autre en trouve."""
+    with pytest.raises(ValueError):
         select_tasks(TASKS, None, "inexistante")
+    with pytest.raises(ValueError, match="t99_inconnue"):
+        select_tasks(TASKS, "t10_diag_403,t99_inconnue", "context")
 
 
 def test_every_task_declares_a_known_suite():

@@ -52,9 +52,9 @@ def test_all_tasks_handle_empty_workspace(make_ws):
 def test_t01_numeric_grading(make_ws):
     import shutil
 
-    from bench.opencode_driver import _T01_GOOD
+    good = (REPO / "tasks/t01_s3_parquet/solution/pipeline.py").read_text(encoding="utf-8")
     fdir = REPO / "tasks/t01_s3_parquet/environment/fixtures"
-    ws = make_ws({"pipeline.py": _T01_GOOD})
+    ws = make_ws({"pipeline.py": good})
     shutil.copytree(fdir / "data", ws / "data")
     _, by = _grade("t01_s3_parquet", ws)
     assert by["script_runs"].passed, by["script_runs"].detail
@@ -127,8 +127,9 @@ spec:
 
 def test_t07_frontmatter_and_layer_template_ignored(make_ws):
     ws = make_ws({"rapport.qmd": "---\ntitle: R\nformat: html\n---\n\n```{python}\nimport pandas as pd\ndf = pd.read_csv('donnees_insee.csv')\ndf.plot(kind='bar', x='commune', y='population')\n```\n"},
-                 fixtures={"donnees_insee.csv": CSV},
-                 layer={".opencode/skills/quarto/assets/report-template.qmd": "---\nformat: html\n---\n"})
+                 fixtures={"donnees_insee.csv": CSV})
+    (ws / ".opencode/skills/quarto/assets").mkdir(parents=True)
+    (ws / ".opencode/skills/quarto/assets/report-template.qmd").write_text("---\nformat: html\n---\n")
     _, by = _grade("t07_quarto_report", ws)
     assert by["qmd_present"].detail == "rapport.qmd"
     assert by["frontmatter_format"].passed and by["uses_data"].passed

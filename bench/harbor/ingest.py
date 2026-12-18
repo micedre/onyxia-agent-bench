@@ -4,8 +4,8 @@ report.md, au format de l'ancien harnais (bench compare et le rapport marchent t
 Pour chaque essai (`jobs/<job>/<tache>__<id>/`) :
 
 * statut d'apres l'exception enregistree par Harbor (`STATUS_BY_EXCEPTION`, calee sur
-  bench/schema.py:cell_status), recoupe avec le `reward_valid` de Harbor : un essai n'est valide
-  que si les deux sont d'accord (sinon `error`, et un avertissement dans le resume) ;
+  l'ancien cell_status, tag legacy-harness-v0), recoupe avec le `reward_valid` de Harbor : un
+  essai n'est valide que si les deux sont d'accord (sinon `error`, et un avertissement dans le resume) ;
 * transcript re-parse avec NOS parseurs (tours par message.id, rejets de permission, appels de
   sous-agents, contexte, tokens) - ceux de Harbor n'ont pas les memes definitions ;
 * checks du verifier (grade_report.json) + efficacite (budget de tokens et de temps de la

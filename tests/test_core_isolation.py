@@ -16,9 +16,8 @@ CORE = ["bench.schema", "bench.grading", "bench.outcome", "bench.transcripts", "
         "bench.layers", "bench.registry", "bench.workspace", "bench.cellenv",
         # ce que le pod verifier execute (test.sh -> grade_main)
         "bench.harbor.grade_main", "bench.harbor.common", "bench.harbor.benchlib"]
-FORBIDDEN = ("harbor", "mlflow", "bench.k8s", "bench.runner", "bench.opencode_driver",
-             "bench.claude_driver", "bench.configs", "bench.agents", "bench.mlflow_logging",
-             "bench.harbor.agents", "bench.harbor.sandbox_k8s", "bench.harbor.sandbox_local")
+FORBIDDEN = ("harbor", "mlflow", "bench.harbor.agents", "bench.harbor.sandbox_k8s",
+             "bench.harbor.sandbox_local", "bench.harbor.plugins", "bench.harbor.jobgen")
 
 
 def test_core_modules_import_nothing_from_the_harness():

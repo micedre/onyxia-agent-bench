@@ -7,20 +7,20 @@
 # grant RBAC permissions not currently held"), et le ClusterRole `admin` ne le contient pas. On
 # ajoute donc NOTRE Role a ce ServiceAccount, ce qui est permis (il ne couvre que Jobs, Pods, Secrets...).
 # Consequence : tous les workflows du namespace lances avec `argo-workflows` heritent de ces droits.
-# Les pods de cellule, eux, tournent avec le SA `default` et ne les ont pas.
+# Les pods d'essai, eux, tournent avec le SA `default` et ne les ont pas.
 #
-# Le Role est derive de ce que le harnais appelle reellement (bench/k8s.py) :
-#   apply / delete / get / wait / list   Jobs, Pods          -> un Job ephemere par cellule
+# Le Role est derive de ce que le sandbox appelle reellement (bench/harbor/sandbox_k8s.py) :
+#   apply / delete / get / wait / list   Jobs, Pods          -> un Job ephemere par sandbox (agent, verifier)
 #   exec                                  pods/exec           -> pousser le workspace, lancer l'agent, le rapatrier
 #   create / get / list / delete          Secrets             -> Secret par run (identifiants de l'agent)
 #   get / list                            events, resourcequotas -> diagnostic d'un pod jamais pret
 #
 # A SAVOIR : on ne peut pas restreindre `list`/`get` des Secrets par etiquette en RBAC (les noms sont
-# dynamiques : bench-creds-<run>). Ce SA peut donc LIRE tous les Secrets du namespace.
+# dynamiques : bench-<run>-agent). Ce SA peut donc LIRE tous les Secrets du namespace.
 #
 # Prerequis : le service Argo Workflows lance depuis le catalogue Onyxia, dans ce namespace
 # (`kubectl get sa argo-workflows`). Si son ServiceAccount a un autre nom, remplacer `argo-workflows`
-# ci-dessous, dans benchmark-run.yaml et dans benchmark-workflowtemplate.yaml.
+# ci-dessous et dans harbor-workflowtemplate.yaml.
 #
 # Namespace : le champ `subjects[].namespace` d'un RoleBinding est obligatoire, d'ou le marqueur :
 #   NS=$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)   # ou votre namespace Onyxia

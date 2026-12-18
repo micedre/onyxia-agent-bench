@@ -274,7 +274,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 
 ## Progress
 - [x] Step 0 — plan written into the repo, tag `legacy-harness-v0` on `7cbd4ec` (local) (2026-12-18)
-- [ ] Step 1 — delete the legacy harness
+- [x] Step 1 — delete the legacy harness (2026-12-18)
 - [ ] Step 2 — restructure into `bench/` + `bench/core/`
 - [ ] Step 3 — installable package, plugin by name
 - [ ] Step 4 — agent keys through Harbor (no k8s Secret, no `redact.py`)
@@ -289,3 +289,24 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 
 ### Notes
 (decisions, surprises, deviations from the plan, commit ids, with dates)
+
+**2026-12-18, baseline.**
+- `uv run pytest` fails at collection (`bench` is not importable: no build system) until step 3: use
+  `uv run python -m pytest`.
+- Ruff is not clean at the start of phase 7: ruff 0.16 enables more rules by default, and
+  `uv run ruff check .` gave 97 errors on `7cbd4ec`. Rule for each step: no new error in the files it
+  touches.
+
+**2026-12-18, step 1.**
+- Done as planned. The kubectl helpers and the image / Claude version constants now live in
+  `sandbox_k8s.py`. `preflight.py` has its own copy of the 3 Claude helpers until step 9.
+- `test_claude_agent.py` became `test_parser_claude.py` (parser only); its translation checks moved to
+  `test_layers.py`. `failure_for()` replaces `cell_status` in the real-stream tests.
+- `test_argo_workflow.py` now covers `harbor-workflowtemplate.yaml`: manifests, RBAC, and the script's
+  parameter guards run with fake git/uv. The parity test in `test_harbor_grade_main.py` became "every
+  task grades its initial workspace".
+- `rm -rf spike` also removed the gitignored local `spike/jobs/` outputs.
+- `scripts/gen_task_fixtures.py`: regenerating gives byte-identical fixtures except
+  `t23_code_review/.../src/pipeline.py`, which was edited by hand after generation (header comment,
+  import order). The committed file is kept; the generator is out of date for that one file.
+- Result: pytest is green except the known local t07 Quarto failure; ruff is down to 35 errors.
