@@ -14,6 +14,12 @@ Principes :
   (`uv run --project` si pyproject.toml, sinon `uv run --with <deps manquantes>`), pas dans
   le venv du harnais : sinon un agent qui a bien fait `uv add duckdb` echoue sur
   ModuleNotFoundError cote notation (constate : t04 tests_pass = 0/15 pour cette raison).
+  uv tourne HORS LIGNE (`UV_OFFLINE=1`) : le pod verifier n'a aucun reseau. Un environnement de
+  projet que le cache de uv ne suffit pas a construire est remplace par l'interpreteur de
+  l'image, qui porte les bibliotheques des taches, `src/` sur PYTHONPATH (note
+  « projet hors ligne »). Sans cela, uv attendait PyPI jusqu'a expiration et t18 perdait
+  tests_pass et script_reexecutes pour les agents qui avaient fait un vrai projet (5 essais
+  sur 50 en re-notant le run 2.6.1).
 """
 from __future__ import annotations
 
@@ -310,6 +316,11 @@ def _tail(r: subprocess.CompletedProcess) -> str:
     return (err_line or (lines[-1] if lines else ""))[:200]
 
 
+# uv hors ligne a qui il manque un paquet (ou un interpreteur) pour l'environnement du projet
+_OFFLINE_MISS_RE = re.compile(r"(?i)network connectivity is disabled|offline mode|"
+                              r"--offline|not found in the cache")
+
+
 def _uv() -> str | None:
     return shutil.which("uv")
 
@@ -321,6 +332,7 @@ def _project_env(workspace: Path, env_extra: dict | None = None) -> dict:
     # quel), et jamais celui rapatrie du pod (interpreteur/chemins absolus du conteneur).
     env["UV_PROJECT_ENVIRONMENT"] = str(workspace.parent / ".grade_venv")
     env.setdefault("UV_NO_PROGRESS", "1")
+    env["UV_OFFLINE"] = "1"         # notation sans reseau, en pod comme sur un poste
     src = workspace / "src"
     if src.is_dir():
         env["PYTHONPATH"] = str(src) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -359,7 +371,8 @@ def run_in_project(workspace: Path, args: list[str], *, timeout: int = 300,
     # re-notation (check `lockfile` de t04 passant de 0 a 1 sans que l'agent y soit pour rien).
     lock_before = lock_path.read_bytes() if frozen else None
     lock_note = ""
-    for _attempt in range(6):
+    offline_note = ""
+    for _attempt in range(7):
         if has_project:
             cmd = [uv, "run", "--project", str(workspace)]
             if frozen:
@@ -372,6 +385,12 @@ def run_in_project(workspace: Path, args: list[str], *, timeout: int = 300,
         r = subprocess.run(cmd, cwd=workspace, capture_output=True, text=True, timeout=timeout,
                            env=env)
         err = r.stderr or ""
+        if r.returncode != 0 and has_project and _OFFLINE_MISS_RE.search(err):
+            # dependances du projet absentes du cache, et pas de reseau : l'interpreteur de
+            # l'image (bibliotheques des taches), avec src/ sur PYTHONPATH (_project_env)
+            has_project, frozen = False, False
+            offline_note = " (projet hors ligne : interpreteur de l'image)"
+            continue
         if r.returncode != 0 and has_project and frozen and re.search(
                 r"(?i)lock|missing field|failed to parse", err) and "No module named" not in err:
             # uv.lock invalide/desynchronise : on re-resout (le lockfile reste juge par
@@ -394,7 +413,7 @@ def run_in_project(workspace: Path, args: list[str], *, timeout: int = 300,
     elif lock_path.is_file() and lock_path.read_bytes() != lock_before:
         lock_path.write_bytes(lock_before)
     note = ("uv run --project" + (" --frozen" if frozen else "") if has_project
-            else "uv run --no-project") + lock_note
+            else "uv run --no-project") + lock_note + offline_note
     if withs:
         note += f" --with {' '.join(withs)}"
     return r, note

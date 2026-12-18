@@ -87,6 +87,30 @@ def test_pytest_passes_without_pyproject(make_ws):
     assert g.pytest_passes(make_ws({"a.py": ""})).detail == "aucun test present"
 
 
+def test_project_env_out_of_reach_offline_falls_back_to_the_image_python(make_ws, tmp_path,
+                                                                        monkeypatch):
+    """Pod verifier sans reseau : un projet dont uv ne peut pas installer les dependances
+    (rien dans le cache, pas de PyPI) est execute par l'interpreteur de l'image, `src/` sur
+    PYTHONPATH - sans attendre l'expiration de uv (t18, re-notation du run 2.6.1)."""
+    import shutil
+    import time
+
+    import pytest
+    if shutil.which("uv") is None:
+        pytest.skip("uv absent")
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "cache-vide"))
+    ws = make_ws({
+        "pyproject.toml": ('[project]\nname = "demo"\nversion = "0.1.0"\n'
+                           'dependencies = ["paquet-introuvable-xyz>=1.0"]\n'),
+        "src/demo/__init__.py": "def f():\n    return 2\n",
+        "tests/test_demo.py": "from demo import f\ndef test_f():\n    assert f() == 2\n"})
+    t0 = time.monotonic()
+    c = g.pytest_passes(ws)
+    assert c.passed, c.detail
+    assert "projet hors ligne" in c.detail and time.monotonic() - t0 < 60
+    assert not (ws / "uv.lock").exists()            # rien ecrit dans le workspace note
+
+
 def test_mlflow_helpers():
     good = 'mlflow.set_experiment("x")\nwith mlflow.start_run():\n    mlflow.log_param("a", 1)\n    mlflow.log_metric("m", 2)\n'
     assert g.references_mlflow_api(good).passed and g.mlflow_tracking_not_local(good).passed
