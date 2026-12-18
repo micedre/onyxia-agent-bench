@@ -16,7 +16,7 @@ Une tache qui impose son modele (`[metadata].model`, ex. t11 : modele vision) pa
 part, suffixe par ce modele (opencode seulement, comme avant).
 
 Les plugins ne font pas partie de la config d'un job Harbor : la commande a lancer (avec
-`--plugin bench.plugins:BenchPlugin`) est renvoyee par `command()`.
+`--plugin bench`, l'entree `harbor.plugins` du paquet) est renvoyee par `command()`.
 """
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ AGENT_CLASSES = {"opencode": "bench.agents:BenchOpenCode",
                  "claude": "bench.agents:BenchClaudeCode"}
 SANDBOXES = {"k8s": "bench.sandbox_k8s:OnyxiaK8sEnvironment",
              "local": "bench.sandbox_local:LocalProcessEnvironment"}
-PLUGIN = "bench.plugins:BenchPlugin"
+PLUGIN = "bench"     # entree `harbor.plugins` de pyproject.toml -> bench.plugins:BenchPlugin
 DEFAULT_OPENCODE_MODEL = "onyxia/qwen4-35b-moe"
 
 
@@ -120,4 +120,4 @@ def command(config_path: Path, *, ingest_dir: Path | None = None) -> str:
     argv = ["harbor", "run", "-c", str(config_path), "--plugin", PLUGIN]
     if ingest_dir is not None:
         argv += ["--plugin-kwarg", f"ingest_dir={ingest_dir}"]
-    return "HARBOR_TELEMETRY=off PYTHONPATH=. " + shlex.join(argv)
+    return "HARBOR_TELEMETRY=off " + shlex.join(argv)

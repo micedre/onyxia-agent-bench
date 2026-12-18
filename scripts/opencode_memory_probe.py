@@ -9,7 +9,7 @@ XDG/HOME temporaires (aucun etat partage entre versions), et on releve toutes le
 `--interval` s la RSS et le temps CPU de chaque processus de ce binaire lance par la sonde
 (marque par une variable d'environnement, ce qui couvre un serveur detache).
 
-    PYTHONPATH=. uv run python scripts/opencode_memory_probe.py \\
+    uv run python scripts/opencode_memory_probe.py \\
         --binary /chemin/vers/opencode --scenario reasoning --duration 180 --out /tmp/sonde
 
 Ecrit dans --out : samples.json (releves), summary.json (resume), transcript.ndjson,

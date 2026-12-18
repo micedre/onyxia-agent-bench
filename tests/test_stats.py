@@ -20,7 +20,7 @@ print(json.dumps(aggregate(records)["delta_combined_paired"]))
 
 
 def _paired_delta(hash_seed: str) -> dict:
-    env = {**os.environ, "PYTHONHASHSEED": hash_seed, "PYTHONPATH": str(REPO)}
+    env = {**os.environ, "PYTHONHASHSEED": hash_seed}
     out = subprocess.run([sys.executable, "-c", _SCRIPT], env=env, capture_output=True,
                          text=True, check=True, cwd=REPO).stdout
     return json.loads(out)

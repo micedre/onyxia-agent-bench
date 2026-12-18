@@ -187,7 +187,7 @@ def test_harbor_job_end_to_end(tmp_path):
         "agents": [{"name": "oracle"}],
         "datasets": [{"path": str(PROBE)}],
     }))
-    env = {**os.environ, "HARBOR_TELEMETRY": "off", "PYTHONPATH": str(REPO),
+    env = {**os.environ, "HARBOR_TELEMETRY": "off",
            "OPENCODE_ONYXIA_API_KEY": "dummy-local-value"}
     harbor = Path(sys.executable).parent / "harbor"            # console script du venv
     r = subprocess.run([str(harbor), "run", "-c", str(job),

@@ -198,7 +198,6 @@ spec:
           git checkout -q FETCH_HEAD
           echo "banc : $(git rev-parse --short HEAD) ($REPO_REF)"
           uv sync -q --frozen || die "uv sync impossible"
-          export PYTHONPATH="$PWD"
           bench() { uv run --frozen python -m bench "$@"; }
           if [ "$MLFLOW" = true ]; then
             timeout 90 uv run --frozen python - <<'PY' || die "MLflow injoignable ou refuse l'acces"
@@ -231,7 +230,7 @@ spec:
             job=$(basename "$cfg" .yaml)
             echo "================ job $job"
             set +e
-            uv run --frozen harbor run -c "$cfg" -y --plugin bench.plugins:BenchPlugin \
+            uv run --frozen harbor run -c "$cfg" -y --plugin bench \
               --plugin-kwarg "max_consecutive_failures=$MAX_FAILURES" 2>&1 | tee "/work/$job.log"
             run_rc=${PIPESTATUS[0]}
             set -e

@@ -36,7 +36,7 @@ def fake_env(tmp_path):
     (bin_dir / "opencode").write_text(FAKE)
     (bin_dir / "opencode").chmod(0o755)
     (bin_dir / "sample.ndjson").write_text(SAMPLE.read_text())
-    env = {**os.environ, "HARBOR_TELEMETRY": "off", "PYTHONPATH": str(REPO),
+    env = {**os.environ, "HARBOR_TELEMETRY": "off",
            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
            "OPENCODE_ONYXIA_BASE_URL": "http://127.0.0.1:9/v1", "OPENCODE_ONYXIA_API_KEY": "x"}
     return bin_dir, env
@@ -52,7 +52,7 @@ def _run_job(tmp_path, env, *, seeds: int, extra: list[str] = ()) -> tuple[Path,
     path = tmp_path / "essai.yaml"
     path.write_text(yaml.safe_dump(cfg, sort_keys=False))
     runs = tmp_path / "runs"
-    cmd = command(path, ingest_dir=runs).split(" ", 2)[2]       # sans le prefixe d'env
+    cmd = command(path, ingest_dir=runs).removeprefix("HARBOR_TELEMETRY=off ")
     argv = [str(Path(sys.executable).parent / "harbor"), *cmd.split()[1:], "-y", *extra]
     r = subprocess.run(argv, cwd=REPO, env=env, capture_output=True, text=True, timeout=600,
                        check=False)
@@ -86,7 +86,8 @@ def test_job_config_is_complete():
         select_tasks(tasks, "t01_s3_parquet,t14_fix_pipeline", "context")
     assert secret_keys("claude", "claude-opus-5-5", {}) == ["CLAUDE_CODE_OAUTH_TOKEN"]
     assert secret_keys("opencode", "custom/m", {})[0] == "OPENCODE_CUSTOM_BASE_URL"
-    assert "--plugin bench.plugins:BenchPlugin" in command(Path("j.yaml"))
+    cmd = command(Path("j.yaml"))
+    assert "--plugin bench" in cmd and "PYTHONPATH" not in cmd
 
 
 @pytest.mark.parametrize("extra, image", [([], None),
@@ -134,8 +135,8 @@ def test_breaker_stops_the_job(tmp_path, fake_env):
     (bin_dir / "mode").write_text("ok")
     harbor = str(Path(sys.executable).parent / "harbor")
     r = subprocess.run([harbor, "job", "resume", "-p", str(job_dir), "-f", "CancelledError",
-                        "-f", "BenchAgentNoOutputError", "--plugin",
-                        "bench.plugins:BenchPlugin", "--plugin-kwarg",
+                        "-f", "BenchAgentNoOutputError", "--plugin", "bench",
+                        "--plugin-kwarg",
                         f"ingest_dir={run_dir.parent}"], cwd=REPO, env=env,
                        capture_output=True, text=True, timeout=600, check=False)
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]

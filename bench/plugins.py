@@ -1,4 +1,5 @@
-"""Plugin de job Harbor du banc : `harbor run ... --plugin bench.plugins:BenchPlugin`.
+"""Plugin de job Harbor du banc : `harbor run ... --plugin bench` (entree `harbor.plugins` du paquet,
+soit `bench.plugins:BenchPlugin`).
 
 * Coupe-circuit : apres `max_consecutive_failures` essais d'affilee perdus SANS un seul token
   (stats.is_systematic_failure : modele mal nomme, cle refusee, limite d'usage...), la raison

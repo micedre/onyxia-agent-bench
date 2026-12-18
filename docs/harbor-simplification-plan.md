@@ -276,7 +276,7 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - [x] Step 0 — plan written into the repo, tag `legacy-harness-v0` on `7cbd4ec` (local) (2026-12-18)
 - [x] Step 1 — delete the legacy harness (2026-12-18)
 - [x] Step 2 — restructure into `bench/` + `bench/core/` (2026-12-18)
-- [ ] Step 3 — installable package, plugin by name
+- [x] Step 3 — installable package, plugin by name (2026-12-18)
 - [ ] Step 4 — agent keys through Harbor (no k8s Secret, no `redact.py`)
 - [ ] Step 5 — Harbor-native resources with a request floor
 - [ ] Step 6 — minimal tasks (job artifacts, no role markers, no `.harborignore`, `bench task new|sync`)
@@ -321,4 +321,10 @@ Each step is one commit on `feat/harbor-rewrite`, message in French, ending with
 - Known flake, older than phase 7: `test_outputs_on_disk.py::test_regenerated_gitignored_output_passes`
   can fail when git's background auto-maintenance (started by the fixture's commits) deletes
   `.git/objects/maintenance.lock` while `outcome.reexecute` copies the workspace. It passes on rerun.
+
+**2026-12-18, step 3.**
+- hatchling build plus the `harbor.plugins` entry point `bench`; `uv sync` installs the package in
+  editable mode. Plain `uv run pytest` now works.
+- Careful: plain `uv sync` drops the `grading` extra that the grader tests need. Use
+  `uv sync --extra grading` locally. The Argo orchestrator keeps `uv sync --frozen`: it grades nothing.
 

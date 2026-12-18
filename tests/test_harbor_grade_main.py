@@ -151,7 +151,7 @@ def test_harbor_job_grades_through_test_sh(tmp_path):
         "environment": {"import_path": "bench.sandbox_local:LocalProcessEnvironment",
                         "kwargs": {"root_dir": str(tmp_path / "roots")}},
         "agents": [{"name": "oracle"}], "datasets": [{"path": str(GRADED)}]}))
-    env = {**os.environ, "HARBOR_TELEMETRY": "off", "PYTHONPATH": str(REPO)}
+    env = {**os.environ, "HARBOR_TELEMETRY": "off"}
     r = subprocess.run([str(Path(sys.executable).parent / "harbor"), "run", "-c", str(job),
                         "--job-name", "graded", "-y"], cwd=REPO, env=env,
                        capture_output=True, text=True, timeout=300, check=False)

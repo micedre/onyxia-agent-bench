@@ -6,7 +6,7 @@ Les runs d'un meme modele sont regroupes : leurs essais valides sont mis en comm
 `bench.stats.aggregate` recalcule moyennes, IC bootstrap et delta C4-C0 apparie. Les seeds sont
 renumerotees par run (run * 100 + seed) pour que l'appariement reste a l'interieur d'un run.
 
-    PYTHONPATH=. python scripts/rebaseline_report.py runs/rebaseline-*/summary.json
+    uv run python scripts/rebaseline_report.py runs/rebaseline-*/summary.json
 """
 from __future__ import annotations
 

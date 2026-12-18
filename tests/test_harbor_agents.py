@@ -414,7 +414,7 @@ def test_real_cli_c0_vs_c4(tmp_path, import_path, model, kind, keys):
             "agents": [{"import_path": import_path, "model_name": model,
                         "kwargs": {"bench_config": c}} for c in ("C0", "C4")],
             "datasets": [{"path": str(GRADED)}]}))
-        env = {**os.environ, "HARBOR_TELEMETRY": "off", "PYTHONPATH": str(REPO),
+        env = {**os.environ, "HARBOR_TELEMETRY": "off",
                "OPENCODE_ONYXIA_BASE_URL": fake.base_url, "OPENCODE_ONYXIA_API_KEY": "factice",
                "ANTHROPIC_BASE_URL": fake.root_url, "ANTHROPIC_API_KEY": "sk-ant-factice"}
         # le PATH local reduit du sandbox doit trouver claude (~/.local/bin) ; BENCH_OPENCODE_BIN
@@ -500,7 +500,7 @@ def test_real_opencode_refusal_ends_or_continues_the_session(tmp_path):
             "agents": [{"import_path": "bench.agents:BenchOpenCode", "model_name": MODEL,
                         "kwargs": {"bench_config": c}} for c in ("C0", "C4")],
             "datasets": [{"path": str(GRADED)}]}))
-        env = {**os.environ, "HARBOR_TELEMETRY": "off", "PYTHONPATH": str(REPO),
+        env = {**os.environ, "HARBOR_TELEMETRY": "off",
                "OPENCODE_ONYXIA_BASE_URL": fake.base_url, "OPENCODE_ONYXIA_API_KEY": "factice",
                "PATH": f"{Path(binary).parent}{os.pathsep}{os.environ['PATH']}"}
         r = subprocess.run([str(Path(sys.executable).parent / "harbor"), "run", "-c", str(job),
