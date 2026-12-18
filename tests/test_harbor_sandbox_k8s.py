@@ -432,10 +432,13 @@ def _started_env(tmp_path, monkeypatch, *, policy, probe="FERME 10.0.0.1:443",
         log.append(("run", argv[1], argv[2]))
         return 0, b"", b""
 
+    answers = [probe] if isinstance(probe, str) else list(probe)
+
     async def fake_exec(command, **kw):
         if command == sk.NETWORK_PROBE:
             log.append(("probe",))
-            return ExecResult(stdout=probe + "\n", stderr="", return_code=0)
+            out = answers.pop(0) if len(answers) > 1 else answers[0]
+            return ExecResult(stdout=out + "\n", stderr="", return_code=0)
         return ExecResult(stdout="", stderr="", return_code=0)
 
     async def nothing(*a, **kw):
@@ -456,10 +459,10 @@ def test_policy_comes_before_the_job_then_is_attached_to_it(tmp_path, monkeypatc
     assert ("probe",) in log and OnyxiaK8sEnvironment._network_verified
     asyncio.run(env.stop(delete=True))
     assert log[-1] == ("delete", "networkpolicy")
-    # une fois verifie, plus de controle dans ce processus
+    # chaque pod restreint est sonde, meme une fois le cluster verifie (cf. test suivant)
     env2, log2 = _started_env(tmp_path, monkeypatch, policy=_policy("allowlist", [GATEWAY]))
     asyncio.run(env2.start(force_build=False))
-    assert ("probe",) not in log2
+    assert ("probe",) in log2
 
 
 def test_public_task_gets_no_policy_and_no_probe(tmp_path, monkeypatch, network):
@@ -491,10 +494,13 @@ def test_policy_not_enforced_stops_this_and_every_later_trial(tmp_path, monkeypa
     (Job et politique supprimes), et tous les suivants du processus avant meme leur Job."""
     from bench.agents import BENCH_ERROR_POLICY
     from bench.ingest import STATUS_BY_EXCEPTION
+    monkeypatch.setattr(sk, "NETWORK_ENFORCE_DEADLINE_S", 0.3)
+    monkeypatch.setattr(sk, "NETWORK_RETRY_S", 0.05)
     env, log = _started_env(tmp_path, monkeypatch, policy=_policy("allowlist", [GATEWAY]),
                             probe="OUVERT 10.0.0.1:443")
     with pytest.raises(sk.BenchNetworkNotEnforcedError, match="OUVERT"):
         asyncio.run(env.start(force_build=False))
+    assert log.count(("probe",)) > 1                  # resonde jusqu'au delai
     assert ("run", "delete", "job") in log and ("delete", "networkpolicy") in log
     env2, log2 = _started_env(tmp_path, monkeypatch, policy=_policy("no-network"))
     with pytest.raises(sk.BenchNetworkNotEnforcedError):
@@ -505,6 +511,20 @@ def test_policy_not_enforced_stops_this_and_every_later_trial(tmp_path, monkeypa
     assert BENCH_ERROR_POLICY[name] == {"should_retry": False, "should_grade": False,
                                         "has_valid_reward": False}
     assert STATUS_BY_EXCEPTION[name] == "error"
+
+
+def test_every_pod_is_probed_until_its_policy_holds(tmp_path, monkeypatch, network):
+    """Calico programme la politique d'un pod neuf un instant apres son demarrage (vu sur le
+    cluster) : chaque pod restreint est sonde, et l'essai attend que l'API soit fermee."""
+    monkeypatch.setattr(sk, "NETWORK_RETRY_S", 0.05)
+    env, log = _started_env(tmp_path, monkeypatch, policy=_policy("no-network"),
+                            probe=["OUVERT 10.0.0.1:443", "OUVERT 10.0.0.1:443",
+                                   "FERME 10.0.0.1:443"])
+    asyncio.run(env.start(force_build=False))
+    assert log.count(("probe",)) == 3 and OnyxiaK8sEnvironment._network_verified
+    env2, log2 = _started_env(tmp_path, monkeypatch, policy=_policy("allowlist", [GATEWAY]))
+    asyncio.run(env2.start(force_build=False))
+    assert log2.count(("probe",)) == 1                # deja verifie : sonde quand meme
 
 
 def test_network_probe_reports_open_or_closed_with_the_local_sh(tmp_path):

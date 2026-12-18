@@ -125,8 +125,13 @@ DNS_PORTS = [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]
 # Controle de la politique dans un pod restreint : l'API Kubernetes (toujours dans l'env d'un
 # conteneur, hors de toute liste blanche) doit etre injoignable.
 NETWORK_PROBE = ('h="${KUBERNETES_SERVICE_HOST:-1.1.1.1}"; p="${KUBERNETES_SERVICE_PORT:-443}"; '
-                 'if timeout 3 bash -c "exec 3<>/dev/tcp/$h/$p" 2>/dev/null; '
+                 'if timeout 2 bash -c "exec 3<>/dev/tcp/$h/$p" 2>/dev/null; '
                  'then echo "OUVERT $h:$p"; else echo "FERME $h:$p"; fi')
+# La politique d'un pod tout juste demarre peut n'etre programmee par le CNI (Calico) qu'un
+# instant apres : constate le 2026-12-18, un pod dont l'image etait deja sur le noeud avait
+# l'API ouverte a sa premiere sonde. On resonde jusqu'a ce delai avant de conclure.
+NETWORK_ENFORCE_DEADLINE_S = 30.0
+NETWORK_RETRY_S = 1.0
 
 
 class BenchNetworkNotEnforcedError(RuntimeError):
@@ -679,20 +684,30 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
             self.logger.warning(f"NetworkPolicy {self._job_name} non rattachee au Job : {e}")
 
     async def _check_network_enforced(self) -> None:
-        """Une fois par processus, dans le premier pod restreint : l'API Kubernetes doit etre
-        injoignable. Sinon la NetworkPolicy n'est pas appliquee : arret de cet essai et de tous
-        les suivants (fail closed), plutot qu'un agent au reseau ouvert."""
+        """Dans CHAQUE pod restreint, avant toute commande de l'essai : l'API Kubernetes doit
+        etre injoignable. Ouverte, on resonde (politique pas encore programmee) jusqu'a
+        NETWORK_ENFORCE_DEADLINE_S ; toujours ouverte ensuite, la NetworkPolicy n'est pas
+        appliquee : arret de cet essai et de tous les suivants (fail closed), plutot qu'un
+        agent au reseau ouvert."""
         cls = type(self)
-        if cls._network_verified:
-            return
-        res = await self.exec(NETWORK_PROBE, cwd="/", timeout_sec=30)
-        out = (res.stdout or "").strip()
-        if out.startswith("FERME"):
-            cls._network_verified = True
-            self.logger.info(f"NetworkPolicy appliquee ({out})")
-            return
+        t0 = time.monotonic()
+        probes = 0
+        while True:
+            probes += 1
+            res = await self.exec(NETWORK_PROBE, cwd="/", timeout_sec=30)
+            out = (res.stdout or "").strip()
+            if out.startswith("FERME"):
+                if probes > 1 or not cls._network_verified:
+                    self.logger.info(f"NetworkPolicy appliquee ({out}) : {probes} sonde(s), "
+                                     f"{time.monotonic() - t0:.1f} s")
+                cls._network_verified = True
+                return
+            if time.monotonic() - t0 >= NETWORK_ENFORCE_DEADLINE_S:
+                break
+            await asyncio.sleep(NETWORK_RETRY_S)
         cls._network_broken = (f"NetworkPolicy non appliquee par le cluster : depuis le pod "
-                               f"{self._pod_name}, {out or (res.stderr or '').strip()[:200]}")
+                               f"{self._pod_name}, {out or (res.stderr or '').strip()[:200]} "
+                               f"apres {probes} sonde(s) en {time.monotonic() - t0:.0f} s")
         await self.stop(delete=True)
         raise BenchNetworkNotEnforcedError(cls._network_broken)
 

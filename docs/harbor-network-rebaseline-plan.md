@@ -349,3 +349,34 @@ Harbor's "enforce or reject": it is a debugging sandbox, not a measuring one.
   - `test_harbor_agents.py`: fake opencode on the local sandbox, the bare variant, and a
     **real-CLI** test (local opencode + fake LLM, background `sleep 617` → stopped, job gone);
   - `test_harbor_ingest.py`: the metrics.
+
+**2026-12-18, step 9 (first half, run early from the dev pod with the local code, before the push).**
+The oracle/nop jobs ran first because they test assumptions the docs and the campaign depend on.
+- **Oracle**, 9 tasks with a solution, k8s, closed network: 9/9 at 1.0. Every agent pod's policy
+  was gateway-only (192.168.253.151/.152), and nothing was left in the namespace.
+- **Finding 1: graders needed PyPI.** In the 2.6.1 run, 5 of the 10 t18 agents made a real project
+  (`pyproject.toml`). The grader runs those with `uv run --project`, which builds a venv from PyPI.
+  In the closed verifier uv timed out, and `tests_pass` + `script_reexecutes` failed: a regrade of
+  the 50 trials of `rebaseline-deepseek-4-1-flash-oc261` on k8s gave 45 identical rewards and these
+  5 t18 at 0.6 instead of 1.0 (or 0.67).
+  - **Fix** (`bench/core/grading.py`): uv runs offline (`UV_OFFLINE=1`). A project env that
+    uv's cache can't build falls back to the image interpreter (which carries the tasks'
+    libraries), with `src/` on PYTHONPATH; the detail note says "projet hors ligne".
+  - **After the fix:** the same regrade gave **50/50 identical rewards** (174 s).
+  - **Not touched:** R. `testthat` in a renv project may try CRAN, which only concerns t05/t26,
+    not in this campaign: to settle with the per-task `allowed_hosts` decision.
+- **Finding 2: regrading old jobs.** `harbor job regrade` of a job recorded before `c11b900`
+  (artifacts in `task.toml`, not in the job) restores no workspace: its trials record
+  `artifacts: []`, and today's tasks declare none.
+  - **Workaround used:** write `JOB_ARTIFACTS` into each trial's `config.json` in a copy of the job.
+  - Jobs from `c11b900` on are not affected.
+- **Finding 3: a new pod can start before its policy holds.** A t11 nop trial (image already on
+  the node, pod ready at once) saw the k8s API **open** at its first probe, so the check raised
+  `BenchNetworkNotEnforcedError`. Fail-closed worked: no trial ran, nothing was left.
+  - **Fix:** the check runs in **every** restricted pod (not once per process), before anything
+    runs in it, and re-probes every 1 s for up to 30 s until it is closed. The probe timeout drops
+    from 3 to 2 s.
+  - **Effect:** a closed pod costs one 2 s probe; Calico's delay is absorbed instead of letting
+    an agent start inside it.
+- **Nop**, all 21 tasks (two configs: t11 imposes its vision model), k8s: 21/21 without exception,
+  every reward under its ceiling, every pod closed at its first probe, nothing left.
