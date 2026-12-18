@@ -87,11 +87,15 @@ def cmd_job(args) -> None:
             kwargs["namespace"] = args.namespace
         if args.trial_image:
             kwargs["image"] = args.trial_image
-    jobs = build_jobs(name=name, agent=args.agent, model=model, configs=configs, tasks=tasks,
-                      tasks_dir=tasks_dir, seeds=args.seeds, workers=args.workers,
-                      sandbox=args.sandbox, jobs_dir=Path(args.jobs_dir).resolve(),
-                      sandbox_kwargs=kwargs, override_cpus=args.override_cpus,
-                      override_memory_mb=args.override_memory_mb)
+    try:
+        jobs = build_jobs(name=name, agent=args.agent, model=model, configs=configs,
+                          tasks=tasks, tasks_dir=tasks_dir, seeds=args.seeds,
+                          workers=args.workers, sandbox=args.sandbox,
+                          jobs_dir=Path(args.jobs_dir).resolve(), sandbox_kwargs=kwargs,
+                          override_cpus=args.override_cpus,
+                          override_memory_mb=args.override_memory_mb)
+    except ValueError as e:
+        raise SystemExit(str(e)) from e
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
     for cfg in jobs:

@@ -15,7 +15,11 @@ ce qu'il ne faut pas oublier a la main :
 * cles de l'agent en gabarits `${NOM}` (`agents[].env`) : Harbor les resout sur l'hote au
   lancement (variable absente -> arret avant tout pod), ne les injecte que dans les exec de
   l'agent (jamais dans le verifier), n'enregistre que les gabarits dans config.json, et masque
-  les valeurs dans les fichiers de chaque essai (`Trial._scrub_jobs_dir` : noms en KEY, TOKEN...).
+  les valeurs dans les fichiers de chaque essai (`Trial._scrub_jobs_dir` : noms en KEY, TOKEN...) ;
+* hote de la passerelle du modele dans `agents[].extra_allowed_hosts` : les taches declarent
+  `[agent] network_mode = "allowlist"` sans hote, Harbor y ajoute celui-ci pour l'agent seul, et
+  le sandbox k8s n'ouvre au pod agent que le DNS et cet hote (cf. sandbox_k8s, NetworkPolicy).
+  Il doit donc etre connu des `bench job` : URL de base de l'agent dans l'environnement.
 
 Une tache qui impose son modele (`[metadata].model`, ex. t11 : modele vision) part dans un job a
 part, suffixe par ce modele (opencode seulement, comme avant).
@@ -33,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from harbor.models.job.config import JobConfig
+from harbor.trial.network_policy import inference_endpoint_host
 
 from bench.agents import BENCH_ERROR_POLICY
 from bench.core.common import AGENT_ARTIFACTS, WORKDIR, WORKSPACE_EXCLUDES
@@ -90,6 +95,28 @@ def agent_keys(agent: str, model: str, environ: Mapping[str, str] | None = None)
     return ["OPENCODE_ONYXIA_BASE_URL", "OPENCODE_ONYXIA_API_KEY"]
 
 
+ANTHROPIC_DEFAULT_URL = "https://api.anthropic.com"
+
+
+def model_host(agent: str, model: str, environ: Mapping[str, str] | None = None) -> str:
+    """Hote de la passerelle du modele, seule destination reseau du pod agent (avec le DNS).
+    Lu dans l'URL de base que l'agent utilisera ; absente ou invalide : erreur, plutot qu'un
+    agent sans acces a son modele."""
+    env = os.environ if environ is None else environ
+    if agent == "claude":
+        key = "ANTHROPIC_BASE_URL"
+        url = env.get(key) or ANTHROPIC_DEFAULT_URL
+    else:
+        key = "OPENCODE_CUSTOM_BASE_URL" if model.startswith("custom/") else \
+            "OPENCODE_ONYXIA_BASE_URL"
+        url = env.get(key)
+    host = inference_endpoint_host(url)
+    if host is None:
+        raise ValueError(f"{key} absente ou invalide (URL http(s) attendue) : elle donne "
+                         "l'hote du modele, seule sortie reseau du pod agent")
+    return host
+
+
 def agent_env(keys: list[str]) -> dict[str, str]:
     """`agents[].env` : un gabarit `${NOM}` par cle, resolu par Harbor sur l'hote."""
     refused = sorted(set(keys) - ALLOWED_AGENT_KEYS)
@@ -107,10 +134,12 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
                tasks_dir: Path, seeds: int, workers: int, sandbox: str = "k8s",
                jobs_dir: Path = Path("jobs"), sandbox_kwargs: dict[str, Any] | None = None,
                metric: Path | None = None, override_cpus: float | None = None,
-               override_memory_mb: int | None = None) -> list[dict[str, Any]]:
+               override_memory_mb: int | None = None,
+               environ: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
     """Configs de job (dicts valides par JobConfig de Harbor), une par modele effectif.
     `override_cpus` / `override_memory_mb` : plafond des pods d'essai pour TOUTES les taches
-    (prime sur `cpus` / `memory_mb` des task.toml, cf. sandbox_k8s._resources)."""
+    (prime sur `cpus` / `memory_mb` des task.toml, cf. sandbox_k8s._resources). `environ`
+    (defaut : os.environ) donne l'URL de base du modele, d'ou l'hote ouvert a l'agent."""
     if agent not in AGENT_CLASSES:
         raise ValueError(f"agent inconnu : {agent} ({', '.join(AGENT_CLASSES)})")
     if sandbox not in SANDBOXES:
@@ -141,7 +170,8 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
             "override_error_policy": BENCH_ERROR_POLICY,
             "environment": environment,
             "agents": [{"import_path": AGENT_CLASSES[agent], "model_name": effective,
-                        "env": agent_env(agent_keys(agent, effective)),
+                        "env": agent_env(agent_keys(agent, effective, environ)),
+                        "extra_allowed_hosts": [model_host(agent, effective, environ)],
                         "kwargs": {"bench_config": c}} for c in configs],
             "datasets": [{"path": str(tasks_dir), "task_names": [t.id for t in group]}],
             "artifacts": JOB_ARTIFACTS,

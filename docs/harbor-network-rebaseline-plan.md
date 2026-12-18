@@ -212,7 +212,7 @@ No merge into `main`, and nothing on other namespaces.
 - [x] Step 0 — plan committed (2026-12-18)
 - [x] Step 1 — cluster probe (NetworkPolicy by IP, gateway reachable, rest blocked, opencode startup) (2026-12-18)
 - [ ] Step 2 — tasks declare `network_mode` (`no-network` + `[agent] allowlist`)
-- [ ] Step 3 — `bench job` adds the model host (`agents[].extra_allowed_hosts`)
+- [x] Step 3 — `bench job` adds the model host (`agents[].extra_allowed_hosts`) (2026-12-18)
 - [ ] Step 4 — k8s sandbox enforces it (per-trial NetworkPolicy, fail closed, rbac, Argo cleanup)
 - [ ] Step 5 — local sandbox declares the capabilities (not isolated, warned)
 - [ ] Step 6 — `websearch` denied in C0
@@ -236,3 +236,15 @@ each behind its own NetworkPolicy created before it; both deleted afterwards, no
     event after 2.4–2.8 s, total 2.5–3.7 s, empty stderr. No blocked fetch delays startup, so no
     extra env flag.
 - Pod B, no egress at all: no DNS, every address above blocked; Python (pandas, sklearn) and R run.
+
+**2026-12-18, order of steps.** Harbor refuses a `no-network` / `allowlist` task in a sandbox that
+doesn't declare those capabilities, and the local pipeline tests run the real tasks. So steps 3, 4
+and 5 (job, k8s sandbox, local sandbox) land before step 2 (tasks); each commit keeps the suite
+green.
+
+**2026-12-18, step 3.** `jobgen.model_host(agent, model, environ)` reads the agent's base URL
+(`OPENCODE_ONYXIA_BASE_URL`, `OPENCODE_CUSTOM_BASE_URL` for `custom/…`, claude:
+`ANTHROPIC_BASE_URL` else `api.anthropic.com`) with Harbor's own `inference_endpoint_host`, and
+`build_jobs` puts it in every agent's `extra_allowed_hosts`. Missing or not http(s) → `ValueError`,
+turned into a clean `bench job` exit before any file is written. `build_jobs(environ=…)` for
+tests. While tasks are still public, Harbor logs that the run's hosts are ignored.

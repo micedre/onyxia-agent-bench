@@ -80,7 +80,8 @@ def test_harbor_oracle_on_a_generated_job(tmp_path):
     (cfg,) = jobgen.build_jobs(
         name="oracle", agent="opencode", model="onyxia/x", configs=["C0"], tasks=[task],
         tasks_dir=REPO / "tasks", seeds=1, workers=1, sandbox="local",
-        jobs_dir=tmp_path / "jobs", sandbox_kwargs={"root_dir": str(tmp_path / "roots")})
+        jobs_dir=tmp_path / "jobs", sandbox_kwargs={"root_dir": str(tmp_path / "roots")},
+        environ={"OPENCODE_ONYXIA_BASE_URL": "https://llm.example.org/api"})
     job = tmp_path / "job.yaml"
     job.write_text(json.dumps(cfg))
     harbor = Path(sys.executable).parent / "harbor"            # console script du venv

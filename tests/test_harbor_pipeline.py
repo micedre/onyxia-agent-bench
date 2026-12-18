@@ -13,7 +13,7 @@ import pytest
 import yaml
 
 from bench.core.registry import discover_tasks
-from bench.jobgen import agent_env, agent_keys, build_jobs, command, select_tasks
+from bench.jobgen import agent_env, agent_keys, build_jobs, command, model_host, select_tasks
 from bench.plugins import BREAKER_FILE
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -61,7 +61,7 @@ def _run_job(tmp_path, env, *, seeds: int, extra: list[str] = ()) -> tuple[Path,
                         configs=["C0", "C4"], tasks=tasks, tasks_dir=GRADED, seeds=seeds,
                         workers=1, sandbox="local", jobs_dir=tmp_path / "jobs",
                         sandbox_kwargs={"root_dir": str(tmp_path / "roots")},
-                        metric=REPO / "tasks" / "metric.py")
+                        metric=REPO / "tasks" / "metric.py", environ=env)
     path = tmp_path / "essai.yaml"
     path.write_text(yaml.safe_dump(cfg, sort_keys=False))
     runs = tmp_path / "runs"
@@ -73,12 +73,15 @@ def _run_job(tmp_path, env, *, seeds: int, extra: list[str] = ()) -> tuple[Path,
     return tmp_path / "jobs" / "essai", runs / "essai"
 
 
+GATEWAY_ENV = {"OPENCODE_ONYXIA_BASE_URL": "https://llm.example.org/api"}
+
+
 def test_job_config_is_complete():
     tasks = discover_tasks(REPO / "tasks")
     chosen = select_tasks(tasks, None, "context")
     jobs = build_jobs(name="camp", agent="opencode", model="onyxia/qwen4-35b-moe",
                       configs=["C0", "C4"], tasks=list(tasks.values()), tasks_dir=REPO / "tasks",
-                      seeds=5, workers=4)
+                      seeds=5, workers=4, environ=GATEWAY_ENV)
     assert chosen and all(t.suite == "context" for t in chosen)
     main = jobs[0]
     # label de campagne (menage Argo) ; le label du job vient du dossier du job (sandbox_k8s)
@@ -104,6 +107,9 @@ def test_job_config_is_complete():
         assert a["env"] == {"OPENCODE_ONYXIA_BASE_URL": "${OPENCODE_ONYXIA_BASE_URL}",
                             "OPENCODE_ONYXIA_API_KEY": "${OPENCODE_ONYXIA_API_KEY}"}
     assert "secret_keys" not in main["environment"]["kwargs"]
+    # seule sortie reseau de l'agent (avec le DNS) : l'hote de son modele, lu dans son URL
+    for job in jobs:
+        assert all(a["extra_allowed_hosts"] == ["llm.example.org"] for a in job["agents"])
     # artefacts au niveau du job (aucune tache n'en declare) : workspace avec son historique git
     # (les graders le lisent), sans ce qui est reconstructible, et sortie brute de l'agent
     ws, *agent_out = main["artifacts"]
@@ -117,13 +123,40 @@ def test_job_config_is_complete():
     assert "--plugin bench" in cmd and "PYTHONPATH" not in cmd
 
 
+@pytest.mark.parametrize("agent, model, environ, host", [
+    ("opencode", "onyxia/m", {"OPENCODE_ONYXIA_BASE_URL": "https://llm.example.org/api"},
+     "llm.example.org"),
+    ("opencode", "custom/m", {"OPENCODE_CUSTOM_BASE_URL": "http://10.0.0.7:8000/v1"}, "10.0.0.7"),
+    ("claude", "claude-opus-5-5", {}, "api.anthropic.com"),
+    ("claude", "claude-opus-5-5", {"ANTHROPIC_BASE_URL": "https://gw.example.org"},
+     "gw.example.org"),
+])
+def test_model_host_comes_from_the_agent_base_url(agent, model, environ, host):
+    assert model_host(agent, model, environ) == host
+
+
+@pytest.mark.parametrize("environ", [{}, {"OPENCODE_ONYXIA_BASE_URL": "llm.example.org"}])
+def test_bench_job_refuses_a_missing_model_url(tmp_path, monkeypatch, environ):
+    """Sans URL du modele, l'agent n'aurait aucune sortie reseau vers lui : erreur des `bench
+    job`, avant d'ecrire quoi que ce soit."""
+    from bench.cli import main
+    monkeypatch.delenv("OPENCODE_ONYXIA_BASE_URL", raising=False)
+    for k, v in environ.items():
+        monkeypatch.setenv(k, v)
+    with pytest.raises(SystemExit, match="OPENCODE_ONYXIA_BASE_URL"):
+        main(["job", "--suite", "context", "--seeds", "1", "--name", "camp",
+              "--namespace", "ns", "--out", str(tmp_path / "cfg"), "--ingest-dir", ""])
+    assert not (tmp_path / "cfg").exists()
+
+
 @pytest.mark.parametrize("extra, image", [([], None),
                                           (["--trial-image", "example.org/img:2"],
                                            "example.org/img:2")])
-def test_bench_job_passes_resources_and_trial_image(tmp_path, extra, image):
+def test_bench_job_passes_resources_and_trial_image(tmp_path, monkeypatch, extra, image):
     """`bench job` (k8s) : planchers 500m/2Gi par defaut, aucun plafond impose (celui de la
     tache ou du sandbox), et --trial-image va au sandbox (option `image`)."""
     from bench.cli import main
+    monkeypatch.setenv("OPENCODE_ONYXIA_BASE_URL", "https://llm.example.org/api")
     main(["job", "--suite", "context", "--seeds", "1", "--name", "camp", "--namespace", "ns",
           "--out", str(tmp_path), "--ingest-dir", "", *extra])
     cfg = yaml.safe_load((tmp_path / "camp.yaml").read_text())
@@ -133,12 +166,13 @@ def test_bench_job_passes_resources_and_trial_image(tmp_path, extra, image):
     assert kwargs.get("image") == image
 
 
-def test_bench_job_overrides_become_harbor_overrides(tmp_path):
+def test_bench_job_overrides_become_harbor_overrides(tmp_path, monkeypatch):
     """--override-cpus / --override-memory-mb -> `environment.override_*` du job (Harbor les
     applique a chaque tache, le sandbox en fait le plafond)."""
     from harbor.models.job.config import JobConfig
 
     from bench.cli import main
+    monkeypatch.setenv("OPENCODE_ONYXIA_BASE_URL", "https://llm.example.org/api")
     main(["job", "--suite", "context", "--seeds", "1", "--name", "camp", "--namespace", "ns",
           "--out", str(tmp_path), "--ingest-dir", "", "--override-cpus", "1.5",
           "--override-memory-mb", "12288", "--mem-request", "4Gi"])
