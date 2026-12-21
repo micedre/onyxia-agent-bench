@@ -213,7 +213,7 @@ Layer placement checks:
 - [x] Phase 5 — running, reporting, Argo (2026-12-16; see Notes — Argo template not yet applied/run)
 - [x] Phase 6 — C0 parity, re-baseline, README (2026-12-17 for parity and the 1.18.29 series; the reference series is phase 8's, 2026-12-21)
 - [x] Phase 7 — simplification (deletes the old plumbing; tag legacy-harness-v0 first), see `docs/harbor-simplification-plan.md` (2026-12-18)
-- [ ] Phase 8 — close the trial pods' network, fix opencode 2.x hangs, re-baseline 4 models: see `docs/harbor-network-rebaseline-plan.md` and `docs/harbor-gateway-proxy-plan.md` (network closed; re-baseline 3 of 4 models, 2026-12-21)
+- [x] Phase 8 — close the trial pods' network, fix opencode 2.x hangs, re-baseline 4 models: see `docs/harbor-network-rebaseline-plan.md` and `docs/harbor-gateway-proxy-plan.md` (2026-12-21)
 
 ### Notes
 (decisions, spike findings, deviations from the plan, with dates)
