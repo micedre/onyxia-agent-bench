@@ -113,8 +113,8 @@ APP_VALUE = "onyxia-agent-bench"
 LABEL_RUN_ID = "bench/run-id"
 LABEL_ROLE = "bench/role"
 LABEL_SESSION = "bench/session"
-# Campagne : tous les jobs Harbor d'un meme `bench job` (t11 part dans un job a part, avec son
-# propre bench/run-id). Sert au menage de fin de workflow Argo (argo/harbor-workflowtemplate.yaml).
+# Campagne : tous les jobs Harbor d'un meme `bench job` (une tache a modele impose part dans un
+# job a part, avec son propre bench/run-id). Sert au menage de fin de workflow Argo (argo/harbor-workflowtemplate.yaml).
 LABEL_CAMPAIGN = "bench/campaign"
 # Label que le controleur Job pose sur ses pods : selecteur de la NetworkPolicy de l'essai.
 LABEL_JOB_NAME = "job-name"

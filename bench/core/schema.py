@@ -17,7 +17,7 @@ class TaskSpec:
     # Budgets pour l'axe efficiency (voir stats.efficiency_checks). None = defaut du banc.
     budget_tokens: int | None = None
     budget_s: int | None = None
-    # Modele impose pour cette tache (ex. un modele vision pour t11) ; None = --model du run.
+    # Modele impose pour cette tache (ex. un modele vision) ; None = --model du run.
     model: str | None = None
     # Jeu de taches auquel elle appartient (cf. --suite).
     #   "context" : l'enonce TAIT la convention que les couches de config fournissent, donc la

@@ -9,7 +9,7 @@
         "baseURL": "{env:OPENCODE_ONYXIA_BASE_URL}",
         "apiKey": "{env:OPENCODE_ONYXIA_API_KEY}"
       },
-      "models": { "qwen4-35b-moe": {}, "inkling2-mini": {}, "gemma4-26b-moe": {}, "qwen3-vl": {}, "qwen3-8-27b": {}, "glm-5-3-flash": {}, "deepseek-4-1-flash": {} }
+      "models": { "qwen4-35b-moe": {}, "inkling2-mini": {}, "gemma4-26b-moe": {}, "qwen3-8-27b": {}, "glm-5-3-flash": {}, "deepseek-4-1-flash": {} }
     }
   },
   "permission": { "edit": "allow", "bash": "allow", "webfetch": "deny",

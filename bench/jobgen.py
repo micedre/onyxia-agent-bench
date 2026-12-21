@@ -10,7 +10,7 @@ ce qu'il ne faut pas oublier a la main :
 * metrique `tasks/metric.py` (moyenne par axe sur les essais valides qui le mesurent) ;
 * artefacts (`JOB_ARTIFACTS` : workspace et sortie brute de l'agent, restaures dans le verifier) :
   declares ici une fois pour toutes plutot que dans chaque task.toml ;
-* `campaign` du sandbox k8s = nom de la campagne, commun a ses jobs (t11 en a un a part) : label
+* `campaign` du sandbox k8s = nom de la campagne, commun a ses jobs (une tache a modele impose a le sien) : label
   du menage de fin de workflow Argo ;
 * cles de l'agent en gabarits `${NOM}` (`agents[].env`) : Harbor les resout sur l'hote au
   lancement (variable absente -> arret avant tout pod), ne les injecte que dans les exec de
@@ -36,8 +36,8 @@ ce qu'il ne faut pas oublier a la main :
   Sur k8s, le mandataire est alors exige quel que soit l'agent, et ses `model_proxy_*` sont
   passes au sandbox pour claude aussi (relais seulement : claude garde sa propre API).
 
-Une tache qui impose son modele (`[metadata].model`, ex. t11 : modele vision) part dans un job a
-part, suffixe par ce modele (opencode seulement, comme avant).
+Une tache qui impose son modele (`[metadata].model`, ex. un modele vision ; aucune aujourd'hui)
+part dans un job a part, suffixe par ce modele (opencode seulement, comme avant).
 
 Les plugins ne font pas partie de la config d'un job Harbor : la commande a lancer (avec
 `--plugin bench`, l'entree `harbor.plugins` du paquet) est renvoyee par `command()`.

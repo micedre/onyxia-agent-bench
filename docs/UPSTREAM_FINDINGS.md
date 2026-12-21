@@ -187,6 +187,12 @@ sans production. Elle pointe desormais `onyxia/qwen3-vl`. A verifier cote platef
 modeles servis sont reellement multimodaux, et est-ce que `dataviz-vision` (qui delegue a
 `qwen3-vl`) recoit bien l'image — en C4 la delegation a renvoye des « resultats vides ».
 
+*Mise a jour 2026-12-21* : `qwen3-vl` est retire de la plateforme (la passerelle le listait encore
+mais repondait `model not found` a toute completion). La tache vision t11 et le sous-agent
+`dataviz-vision` sont retires du banc (ecart d'amont suivi : `configs/UPSTREAM_SYNC.md`, point 4).
+Aucun modele servi n'est connu pour lire une image via opencode : `gemma4-26b-moe` lit le
+graphique de t11 en appel direct a l'API, mais opencode lui avait refuse les images.
+
 ## Mise a jour : opencode 1.18.29 et acces reseau (2026-12-17, branche `feat/harbor-rewrite`)
 
 Propositions a discuter, rien n'a ete poste. Detail et chiffres :

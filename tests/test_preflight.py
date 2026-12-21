@@ -224,10 +224,11 @@ def test_opencode_model_served_but_not_declared_in_the_bench(models_server, tmp_
 
 
 def test_bench_declares_the_new_models():
-    for m in ("qwen4-35b-moe", "inkling2-mini", "qwen3-8-27b", "gemma4-26b-moe", "qwen3-vl", "glm-5-3-flash",
+    for m in ("qwen4-35b-moe", "inkling2-mini", "qwen3-8-27b", "gemma4-26b-moe", "glm-5-3-flash",
               "deepseek-4-1-flash"):
         assert undeclared_in_bench(m) == ""
     assert undeclared_in_bench("qwen3-6-35b-moe")
+    assert undeclared_in_bench("qwen3-vl")          # retire de la plateforme (2026-12-21)
 
 
 def test_custom_provider_preflight_uses_custom_env(models_server):

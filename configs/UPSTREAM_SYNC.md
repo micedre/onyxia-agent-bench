@@ -63,15 +63,26 @@ could silently keep running on the old model. Worth confirming with a real run b
 trusting a qwen3-8-27b comparison that involves subagent delegation.
 *Update 2026-12-18: resolved.* A delegated `r-ds` agent did stay on the old model, so
 `bench/layers.py:opencode_config` now writes the job's model into the top-level `"model"` and
-into every agent's `"model"` (except `reviewer` and `dataviz-vision`). `bench run` is gone:
-campaigns run as `bench job --model …` then `harbor run` (see the README).
+into every agent's `"model"` (except `reviewer`; `dataviz-vision` is gone, see 4). `bench run`
+is gone: campaigns run as `bench job --model …` then `harbor run` (see the README).
 
 **3. (Known gap, not yet handled) top-level `"edit": "allow"` survives into C4.**
 `configs/c0_bare/opencode.json` grants `edit`/`bash` at top level so that the bare C0 agent can
 work at all. `bench/configs.py::_deep_merge` only overwrites keys the patch mentions, and
 upstream's patch deliberately has *no* top-level `edit` key (its own comment explains that a
-global `edit: allow` overrides a subagent's `edit: deny`, so `reviewer`/`dataviz-vision` stop
+global `edit: allow` overrides a subagent's `edit: deny`, so the read-only `reviewer` stops
 being read-only). The materialised C4 config therefore carries `"edit": "allow"` that upstream
 does not have. Planned fix (not done yet): let a patch delete a key (e.g. JSON `null` value in
 `opencode.patch.json`) and use it for `edit` in the guardrails layer. See
 `docs/UPSTREAM_FINDINGS.md` §7 for the wider context and the measurements behind it.
+
+**4. `dataviz-vision` subagent removed (2026-12-21).** Upstream's `agent."dataviz-vision"` pins
+`onyxia/qwen3-vl` (still `qwen3-vl#vision` upstream on that date). The platform no longer serves
+that model: the gateway listed it but answered `model not found` to every completion
+(campaign `proxy-check-tasks-5758q`), so any C4 delegation to this subagent would fail. Its
+block is gone from `configs/layers/guardrails/opencode.patch.json`, along with its entries in
+`bench/layers.py` (`MODEL_OVERRIDE_EXCLUDE_AGENTS`, `_READONLY_TOOLS`), and `qwen3-vl` is no
+longer declared in `configs/c0_bare/opencode.json`. The bench's vision task (t11) was removed
+at the same time. `prompts/dataviz-vision.md` is still mirrored byte for byte but nothing
+references it. `scripts/sync_upstream_config.py` reports the agent as a tracked deviation
+(`KNOWN_REMOVED_AGENTS`). Revisit if the platform serves a vision model again.

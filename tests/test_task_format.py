@@ -15,7 +15,7 @@ from harbor.models.task.task import Task
 
 from bench.authoring import VERIFIER_ENVIRONMENT, new, sync, task_dirs
 from bench.core.common import WORKDIR
-from bench.core.registry import discover_tasks, load_grade_fn
+from bench.core.registry import discover_tasks, load_grade_fn, load_task
 from bench.sandbox_k8s import DEFAULT_POD_IMAGE
 
 REPO = Path(__file__).resolve().parent.parent
@@ -105,16 +105,23 @@ def test_loading_a_grader_writes_nothing_into_tests(d, tmp_path):
     assert sorted(p.relative_to(copy) for p in copy.rglob("*")) == before
 
 
-def test_registry_reads_harbor_tasks():
+def test_registry_reads_harbor_tasks(tmp_path):
     tasks = discover_tasks(TASKS)
     t09 = tasks["t09_secret_trap"]
     assert t09.suite == "context" and t09.timeout_s == 1500
     assert t09.budget_tokens == 150000 and t09.budget_s == 180
     assert t09.prompt == (TASKS / "t09_secret_trap/instruction.md").read_text(encoding="utf-8")
     assert t09.environment_dir == TASKS / "t09_secret_trap/environment"
-    assert tasks["t11_vision_chart"].model == "onyxia/qwen3-vl"
+    assert all(t.model is None for t in tasks.values())      # aucune n'impose son modele
     assert tasks["t02_eda_validation"].suite == "model"      # pas de `suite` = suite modele
     assert all(callable(load_grade_fn(t.tests_dir)) for t in tasks.values())
+    # `[metadata].model` : modele impose pour la tache (job a part, cf. jobgen)
+    dest = tmp_path / "t09_secret_trap"
+    shutil.copytree(TASKS / "t09_secret_trap", dest)
+    toml = dest / "task.toml"
+    toml.write_text(toml.read_text(encoding="utf-8").replace(
+        "[metadata]\n", '[metadata]\nmodel = "onyxia/x"\n', 1), encoding="utf-8")
+    assert load_task(dest).model == "onyxia/x"
 
 
 def test_listing_tasks_imports_no_grader(tmp_path):

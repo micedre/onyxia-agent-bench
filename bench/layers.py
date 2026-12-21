@@ -44,9 +44,9 @@ PROJECT_DIR = ".opencode"   # prefixe de la disposition projet, absent du dossie
 
 # Agents dont le modele n'est jamais ecrase par `model=` : "reviewer" doit rester sur un
 # modele different de celui qu'il note (le but est un second avis independant, pas le
-# modele qui se note lui-meme) ; "dataviz-vision" est fige sur un modele vision - lui
-# imposer le modele texte teste par le run casserait sa seule raison d'etre.
-MODEL_OVERRIDE_EXCLUDE_AGENTS = {"reviewer", "dataviz-vision"}
+# modele qui se note lui-meme). Le sous-agent amont "dataviz-vision" (fige sur qwen3-vl, que
+# la plateforme ne sert plus) est retire de la couche guardrails : configs/UPSTREAM_SYNC.md.
+MODEL_OVERRIDE_EXCLUDE_AGENTS = {"reviewer"}
 
 # Fournisseur ad hoc : n'importe quel endpoint OpenAI-compatible, sans declaration prealable.
 # `--model custom/<id> --base-url <url>` ; l'URL et la cle viennent de l'environnement (jamais
@@ -59,7 +59,7 @@ _FILE_REF = re.compile(r"\{file:([^}]+)\}")
 _CLAUDE_BASE_ALLOW = ["Read", "Write", "Edit", "MultiEdit", "NotebookEdit", "Glob", "Grep",
                       "TodoWrite"]
 # Sous-agents en lecture seule (outils restreints cote Claude).
-_READONLY_TOOLS = {"reviewer": "Read, Grep, Glob, Bash", "dataviz-vision": "Read"}
+_READONLY_TOOLS = {"reviewer": "Read, Grep, Glob, Bash"}
 
 
 # --------------------------------------------------------------------------------------

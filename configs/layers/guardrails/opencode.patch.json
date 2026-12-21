@@ -193,14 +193,6 @@
           "uv add*": "deny"
         }
       }
-    },
-    "dataviz-vision": {
-      "mode": "subagent",
-      "description": "Visual analysis (vision model): reads screenshots, matplotlib/ggplot charts, architecture diagrams, or dashboards to interpret them or suggest improvements. Use whenever an image is provided.",
-      "model": "onyxia/qwen3-vl",
-      "temperature": 0.3,
-      "prompt": "{file:./prompts/dataviz-vision.md}",
-      "permission": { "edit": "deny", "bash": "deny", "task": "deny", "webfetch": "deny" }
     }
   }
 }

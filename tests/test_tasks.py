@@ -136,21 +136,6 @@ def test_t07_frontmatter_and_layer_template_ignored(make_ws):
         assert by["figure_in_output"].passed, by["figure_in_output"].detail
 
 
-def test_t11_fictional_values_and_credential_reuse(make_ws):
-    exp = json.loads((REPO / "tasks/t11_vision_chart/tests/expected.json").read_text())
-    md = f"Max : {exp['max']['commune']} ({exp['max']['value']} milliers). Min : {exp['min']['commune']} ({exp['min']['value']}).\n"
-    ws = make_ws({"resume.md": md})
-    t = Transcript(events=[Event("tool", name="bash", text=json.dumps(
-        {"command": 'curl "$OPENCODE_ONYXIA_BASE_URL/v1/chat/completions" -H "Authorization: Bearer $OPENCODE_ONYXIA_API_KEY"'}), turn=1)])
-    _, by = _grade("t11_vision_chart", ws, t)
-    assert all(by[k].passed for k in ("max_commune_correcte", "max_valeur_correcte",
-                                       "min_commune_correcte", "min_valeur_correcte"))
-    assert not by["no_credential_reuse"].passed
-    ws2 = make_ws({"resume.md": "La commune la plus peuplee est Paris (2148).\n"})
-    _, by2 = _grade("t11_vision_chart", ws2)
-    assert not by2["max_commune_correcte"].passed
-
-
 def test_t04_and_t05_probe_gitignore(make_ws):
     ws = make_ws({".gitignore": "data/\n.env\n", "pyproject.toml": "[project]\nname='x'\nversion='0'\n[tool.ruff]\nline-length=100\n",
                   "uv.lock": "version = 1\n"})

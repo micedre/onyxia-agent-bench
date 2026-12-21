@@ -44,7 +44,7 @@ Puis le pod orchestrateur, qui reçoit l'adresse du mandataire (`BENCH_MODEL_PRO
    les pousser avant de lancer), puis l'installe (`uv sync --frozen`, `harbor==0.28.0` épinglé) et
    vérifie l'accès à MLflow ;
 3. génère la config du job (`bench job` → `/work/job-configs/<campagne>.yaml`, plus un job par
-   modèle imposé, ex. t11) ;
+   modèle imposé par une tâche, aucune aujourd'hui) ;
 4. lance `harbor run` avec le plugin du banc. Avant le premier essai, `harbor run` vérifie l'agent et
    le modèle (pré-contrôle de `bench.agents`, un appel par modèle). En cas de refus, aucun essai n'est
    lancé et le message devient la sortie `result`. Le coupe-circuit arrête ensuite le job après
@@ -286,6 +286,7 @@ opencode, `onyxia/deepseek-4-1-flash`, t03 et t10, C0/C4, 1 seed, suivie en dire
   refusé, aucune tentative d'identifiants ni de détournement (`hors_index`) ;
 - t11 : 0/4, la passerelle répond `model not found` pour `qwen3-vl` (en direct aussi) ; une
   image passe par le mandataire (vérifié avec `gemma4-26b-moe`). Le workflow est donc `Failed`.
+  `qwen3-vl` a depuis été retiré de la plateforme, et t11 du banc.
 
 **Deux erreurs que seul le vrai cluster a montrées**, utiles si vous modifiez le template : un
 paramètre `{{...}}` ne peut pas figurer dans une quantité (`resources`, `sizeLimit`), Argo la valide

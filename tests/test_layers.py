@@ -56,13 +56,13 @@ def test_c4_global_layout(tmp_path):
         assert (dest / ref.strip()).is_file(), ref
 
 
-def test_model_override_spares_reviewer_and_vision(tmp_path):
+def test_model_override_spares_reviewer(tmp_path):
     render_opencode(LADDER["C4"], CONFIGS, BASE, tmp_path / "oc", model="onyxia/autre")
     cfg = json.loads((tmp_path / "oc" / OPENCODE_CONFIG).read_text())
     assert cfg["model"] == "onyxia/autre"
     for name, agent in cfg["agent"].items():
         if "model" in agent:
-            assert (agent["model"] == "onyxia/autre") == (name not in {"reviewer", "dataviz-vision"})
+            assert (agent["model"] == "onyxia/autre") == (name != "reviewer")
 
 
 def test_custom_provider_reads_env_not_values(tmp_path):
@@ -99,7 +99,8 @@ def test_claude_c4_translation(tmp_path):
     assert "{file:" not in claude_md                   # prompt de build resolu
     assert len(list(dest.glob("skills/*/SKILL.md"))) >= 10
     agents = {p.stem for p in dest.glob("agents/*.md")}
-    assert {"python-ds", "r-ds", "mlops", "reviewer", "dataviz-vision"} <= agents
+    assert {"python-ds", "r-ds", "mlops", "reviewer"} <= agents
+    assert "dataviz-vision" not in agents              # retire : qwen3-vl n'est plus servi
     assert "build" not in agents and "plan" not in agents
     rev = (dest / "agents" / "reviewer.md").read_text()
     assert rev.startswith("---\nname: reviewer\n") and "tools: Read, Grep, Glob, Bash" in rev

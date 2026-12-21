@@ -13,10 +13,10 @@ What it does:
     trees. These have zero benchmark-specific customization, so a straight mirror is safe.
   - Diffs upstream opencode.jsonc's `permission`/`agent` blocks against
     configs/layers/guardrails/opencode.patch.json's, filtering out the deviations already
-    tracked in configs/UPSTREAM_SYNC.md (extra coreutils bash allow-rules, model names) so
-    genuinely new upstream changes stand out. Prints the diff; does NOT auto-apply it -
-    the permission/agent blocks carry benchmark-specific structure (our C1-C4 split,
-    OPENCODE_ONYXIA_* env vars) that a mechanical merge could silently corrupt.
+    tracked in configs/UPSTREAM_SYNC.md (extra coreutils bash allow-rules, model names,
+    removed agents) so genuinely new upstream changes stand out. Prints the diff; does NOT
+    auto-apply it - the permission/agent blocks carry benchmark-specific structure (our C1-C4
+    split, OPENCODE_ONYXIA_* env vars) that a mechanical merge could silently corrupt.
   - Updates the "last synced commit"/"last synced" lines in configs/UPSTREAM_SYNC.md.
 
 What it never touches: configs/c0_bare/opencode.json (our provider/env-var block), and the
@@ -53,6 +53,11 @@ KNOWN_EXTRA_BASH_KEYS = {
     "ls*", "cat*", "head*", "tail*", "wc*", "grep*", "rg*", "find*", "mkdir*", "echo*",
     "cd*", "which*", "pwd*", "sort*", "test*", "true*", "false*", "mv *", "R *",
 }
+
+# Upstream agents we deliberately dropped (see UPSTREAM_SYNC.md): reported as tracked, never as
+# "NEW upstream agent", so that a sync does not bring them back. Their prompts/ files are still
+# mirrored, but no agent references them.
+KNOWN_REMOVED_AGENTS = {"dataviz-vision"}
 
 
 def strip_jsonc_comments(text: str) -> str:
@@ -164,7 +169,11 @@ def diff_agent_models(upstream_cfg: dict, ours_cfg: dict) -> None:
     for name, up_agent in up_agents.items():
         our_agent = our_agents.get(name)
         if our_agent is None:
-            print(f"  NEW upstream agent not in our config: {name!r}")
+            if name in KNOWN_REMOVED_AGENTS:
+                print(f"  upstream agent {name!r} left out (tracked deviation - see "
+                      "UPSTREAM_SYNC.md; not auto-applied)")
+            else:
+                print(f"  NEW upstream agent not in our config: {name!r}")
             continue
         up_model, our_model = up_agent.get("model"), our_agent.get("model")
         if up_model != our_model:

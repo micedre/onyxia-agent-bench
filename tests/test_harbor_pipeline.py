@@ -120,13 +120,17 @@ def test_job_config_is_complete():
     assert main["override_error_policy"]["BenchAgentNoOutputError"]["should_grade"] is False
     assert main["retry"] == {"max_retries": 1, "include_exceptions": ["EnvironmentStartTimeoutError"]}
     assert [a["kwargs"]["bench_config"] for a in main["agents"]] == ["C0", "C4"]
-    # une tache qui impose son modele (t11) part dans son propre job, meme campagne
-    special = [t for t in tasks.values() if t.model]
-    assert len(jobs) == 1 + len({t.model for t in special})
-    for job in jobs[1:]:
-        assert job["job_name"].startswith("camp--") and job["agents"][0]["model_name"] != \
-            "onyxia/qwen4-35b-moe"
-        assert job["environment"]["kwargs"] == {"campaign": "camp", **PROXY_KWARGS}
+    assert len(jobs) == 1 and sorted(main["datasets"][0]["task_names"]) == sorted(tasks)
+    # une tache qui impose son modele (`[metadata].model`) part dans son propre job, meme
+    # campagne ; aucune tache du depot ne le fait aujourd'hui
+    pinned = {**tasks, "t09_secret_trap": replace(tasks["t09_secret_trap"], model="onyxia/autre")}
+    jobs = build_jobs(name="camp", agent="opencode", model="onyxia/qwen4-35b-moe",
+                      configs=["C0", "C4"], tasks=list(pinned.values()), tasks_dir=REPO / "tasks",
+                      seeds=5, workers=4, environ={**GATEWAY_ENV, **PROXY_ENV})
+    assert [j["job_name"] for j in jobs] == ["camp", "camp--onyxia-autre"]
+    assert jobs[1]["datasets"][0]["task_names"] == ["t09_secret_trap"]
+    assert {a["model_name"] for a in jobs[1]["agents"]} == {"onyxia/autre"}
+    assert jobs[1]["environment"]["kwargs"] == {"campaign": "camp", **PROXY_KWARGS}
     all_ids = sorted(i for j in jobs for i in j["datasets"][0]["task_names"])
     assert all_ids == sorted(tasks)
     with pytest.raises(ValueError, match="inconnues"):
