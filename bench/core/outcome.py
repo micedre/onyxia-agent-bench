@@ -85,8 +85,19 @@ def find_output(ws: Path, name: str) -> Path | None:
 
 
 #: Repertoires qu'on ne recopie pas pour la reexecution (volumineux et regenerables).
-_COPY_IGNORE = shutil.ignore_patterns(".venv", "__pycache__", "node_modules", "*.pyc",
-                                      ".pytest_cache", ".ruff_cache", ".grade_venv")
+_IGNORE_PATTERNS = shutil.ignore_patterns(".venv", "__pycache__", "node_modules", "*.pyc",
+                                          ".pytest_cache", ".ruff_cache", ".grade_venv")
+
+
+def _copy_ignore(directory: str, names: list[str]) -> set[str]:
+    """Motifs ci-dessus, plus les verrous de git (`*.lock` sous `.git/`) : la maintenance de git
+    en arriere-plan cree puis supprime `.git/objects/maintenance.lock` pendant la copie, qui
+    echouait alors (« copie du workspace impossible »). Hors de `.git/`, `uv.lock` et
+    `renv.lock` sont recopies."""
+    ignored = set(_IGNORE_PATTERNS(directory, names))
+    if ".git" in Path(directory).parts:
+        ignored.update(n for n in names if n.endswith(".lock"))
+    return ignored
 
 
 def candidate_scripts(ws: Path, exts: tuple[str, ...] = ("*.py",),
@@ -141,7 +152,7 @@ def reexecute(ws: Path, outputs: list[str], *, name: str = "script_reexecutes",
     rerun = ws.parent / ".grade_rerun"
     shutil.rmtree(rerun, ignore_errors=True)
     try:
-        shutil.copytree(ws, rerun, ignore=_COPY_IGNORE, symlinks=True)
+        shutil.copytree(ws, rerun, ignore=_copy_ignore, symlinks=True)
     except OSError as e:
         return (Check(name, False, 0.0, axis=axis, detail=f"copie du workspace impossible: {e}"),
                 {"ws": ws})

@@ -779,8 +779,10 @@ alias `opus`/`sonnet`/`haiku`).
 - **Pré-contrôle** (dans `harbor run` et `harbor job resume`, avant le premier essai). C'est un
   appel minuscule avec l'agent et le modèle choisis, qui affiche le message de l'agent tel quel.
   `claude` : un `claude -p` avec les mêmes options qu'un essai. `opencode` : `GET <endpoint>/models`
-  (clé acceptée, modèle présent et déclaré dans `configs/c0_bare/opencode.json`). Il y a un appel par
-  modèle, quel que soit le nombre de barreaux ; `harbor run --skip-credential-checks` le saute. Si le
+  (clé acceptée, modèle présent et déclaré dans `configs/c0_bare/opencode.json`), puis une
+  complétion d'un jeton : une passerelle peut lister un modèle qu'elle ne sert plus (vu avec
+  `qwen3-vl`, `model not found` à chaque requête). Le contrôle a lieu une fois par modèle, quel
+  que soit le nombre de barreaux ; `harbor run --skip-credential-checks` le saute. Si le
   binaire `claude` est absent de la machine, le contrôle est ignoré avec un avertissement.
 - **Message de l'agent** : dans le rapport, sur la ligne de chaque essai perdu et dans MLflow
   (`agent_message`), plus une section « Messages d'erreur les plus fréquents ».

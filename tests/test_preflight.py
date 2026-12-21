@@ -118,6 +118,10 @@ class _Models(http.server.BaseHTTPRequestHandler):
     status: ClassVar[int] = 200
     body: ClassVar[object] = {"data": [{"id": "qwen3-8-27b"}, {"id": "gemma4-26b-moe"}]}
     seen_auth: ClassVar[list[str | None]] = []
+    # completion d'un jeton (POST /chat/completions)
+    chat_status: ClassVar[int] = 200
+    chat_body: ClassVar[object] = {"choices": [{"message": {"content": "o"}}]}
+    seen_chat: ClassVar[list[tuple[str, str | None, dict]]] = []
 
     def do_GET(self):
         type(self).seen_auth.append(self.headers.get("Authorization"))
@@ -127,6 +131,14 @@ class _Models(http.server.BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(type(self).body).encode())
         elif type(self).status == 999:
             pass
+
+    def do_POST(self):
+        payload = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        type(self).seen_chat.append((self.path, self.headers.get("Authorization"), payload))
+        self.send_response(type(self).chat_status)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(type(self).chat_body).encode())
 
     def log_message(self, *a):
         pass
@@ -142,14 +154,37 @@ def models_server():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     _Models.status, _Models.seen_auth = 200, []
     _Models.body = {"data": [{"id": "qwen3-8-27b"}, {"id": "gemma4-26b-moe"}]}
+    _Models.chat_status, _Models.seen_chat = 200, []
+    _Models.chat_body = {"choices": [{"message": {"content": "o"}}]}
     yield f"http://127.0.0.1:{srv.server_port}/v1"
     srv.shutdown()
 
 
 def test_opencode_ok_sends_the_key(models_server):
     r = check_opencode("onyxia/qwen3-8-27b", {"OPENCODE_ONYXIA_BASE_URL": models_server, "OPENCODE_ONYXIA_API_KEY": "sekret"})
-    assert r.ok and not r.skipped and "qwen3-8-27b" in r.message
+    assert r.ok and not r.skipped and "qwen3-8-27b" in r.message and "repond" in r.message
     assert _Models.seen_auth == ["Bearer sekret"]
+    # puis une seule completion d'un jeton, sur le modele, avec la meme cle
+    [(path, auth, payload)] = _Models.seen_chat
+    assert path == "/v1/chat/completions" and auth == "Bearer sekret"
+    assert payload["model"] == "qwen3-8-27b" and payload["max_tokens"] == 1
+
+
+def test_opencode_listed_model_that_does_not_answer_is_refused(models_server):
+    """La passerelle listait qwen3-vl mais repondait `model not found` a toute completion."""
+    _Models.chat_status = 404
+    _Models.chat_body = {"error": {"message": 'litellm.NotFoundError: model not found: "qwen3-8-27b"',
+                                   "code": "404"}}
+    r = check_opencode("onyxia/qwen3-8-27b", _onyxia(models_server))
+    assert not r.ok and "inutilisable" in r.message and "HTTP 404" in r.message
+    assert "model not found" in r.message
+
+
+@pytest.mark.parametrize("status, needle", [(500, "HTTP 500"), (401, "cle refusee")])
+def test_opencode_completion_errors(models_server, status, needle):
+    _Models.chat_status, _Models.chat_body = status, "boom"
+    r = check_opencode("onyxia/qwen3-8-27b", _onyxia(models_server))
+    assert not r.ok and needle in r.message
 
 
 def test_opencode_unknown_model_lists_available(models_server):
@@ -170,6 +205,7 @@ def test_opencode_endpoint_without_models_is_skipped(models_server):
     _Models.status = 404
     r = check_opencode("onyxia/qwen3-8-27b", _onyxia(models_server))
     assert r.ok and r.skipped and "404" in r.message
+    assert _Models.seen_chat == []
 
 
 def test_opencode_unreachable_and_missing_settings():

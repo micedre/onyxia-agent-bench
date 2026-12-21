@@ -204,6 +204,7 @@ def test_pick_entry_script_skips_dunder_init(make_ws):
 # Rscript simule : comme renv/activate.R, il active la bibliotheque du projet (ici rompue :
 # liens vers le cache renv du pod agent) sauf si RENV_CONFIG_AUTOLOADER_ENABLED=FALSE.
 FAKE_RSCRIPT = """#!/bin/sh
+[ -n "$RSCRIPT_ARGS" ] && printf '%s\\n' "$*" >> "$RSCRIPT_ARGS"
 if [ -f .Rprofile ] && [ "$RENV_CONFIG_AUTOLOADER_ENABLED" != "FALSE" ]; then
   echo "Error in library(testthat) : there is no package called 'testthat'" >&2; exit 1
 fi
@@ -230,3 +231,25 @@ def test_r_tests_of_a_renv_project_run_on_the_image_library(make_ws, tmp_path, m
     assert g.r_tests_pass(plain).detail.startswith("[ FAIL 0")   # sans renv : pas de note
     # les rendus (quarto + knitr) heritent de la meme variable
     assert g._project_env(ws)["RENV_CONFIG_AUTOLOADER_ENABLED"] == "FALSE"
+
+
+def test_r_tests_of_a_package_load_it_first(make_ws, tmp_path, monkeypatch):
+    """Un workspace en paquet R (DESCRIPTION `Package:`) : `test_local()` charge le paquet avant
+    ses tests ; `test_dir()` le laisserait non charge (t05, `library(monpaquet)`)."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "Rscript").write_text(FAKE_RSCRIPT)
+    (bindir / "Rscript").chmod(0o755)
+    log = tmp_path / "args.log"
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    monkeypatch.setenv("RSCRIPT_ARGS", str(log))
+    test = {"tests/testthat/test-a.R": 'test_that("a", expect_equal(f(), 1))\n'}
+    pkg = make_ws({"DESCRIPTION": "Package: monpaquet\nVersion: 0.1.0\n", **test})
+    c = g.r_tests_pass(pkg)
+    assert c.passed and c.detail.startswith("[paquet R : test_local]"), c.detail
+    assert "testthat::test_local" in log.read_text()
+    log.unlink()
+    # DESCRIPTION sans champ Package (ex. projet d'analyse) : test_dir, comme avant
+    not_pkg = make_ws({"DESCRIPTION": "Title: analyse\n", **test})
+    assert g.r_tests_pass(not_pkg).detail.startswith("[ FAIL 0")
+    assert "testthat::test_dir" in log.read_text()

@@ -27,9 +27,10 @@ remplacent :
 Pre-controle : `check_model_credentials`, que `harbor run` (et `harbor job resume`) appelle pour
 chaque barreau AVANT le premier essai. Un identifiant de modele faux (`opus-5.5`) ou une cle
 refusee donnent sinon des essais a un tour et zero token, sur toute la matrice. Un appel par
-(agent, modele) : opencode, GET `/models` de la passerelle et modele declare dans
-configs/c0_bare/opencode.json ; Claude, un `claude -p` minimal avec les options d'un essai, son
-message affiche tel quel. Echec = `ValueError`, que Harbor affiche avant de sortir (code 1).
+(agent, modele) : opencode, GET `/models` de la passerelle, modele declare dans
+configs/c0_bare/opencode.json, puis une completion d'un jeton (une passerelle peut lister un
+modele qu'elle ne sert plus : constate avec qwen3-vl, `model not found` a chaque requete) ;
+Claude, un `claude -p` minimal avec les options d'un essai, son message affiche tel quel. Echec = `ValueError`, que Harbor affiche avant de sortir (code 1).
 `harbor run --skip-credential-checks` s'en passe.
 
 Les cles arrivent par `agents[].env` du job (gabarits `${NOM}`, bench/jobgen.py) : Harbor les
@@ -312,10 +313,54 @@ def undeclared_in_bench(model_id: str, configs_dir: Path = CONFIGS_DIR) -> str:
             "(exit 1, zero token).")
 
 
+def _http_error_text(e: urllib.error.HTTPError) -> str:
+    """Message d'erreur de la reponse (`error.message` d'une API OpenAI/LiteLLM, sinon le corps
+    brut), sur une ligne."""
+    try:
+        raw = e.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    try:
+        err = json.loads(raw).get("error")
+        raw = str(err.get("message") if isinstance(err, dict) else err or raw)
+    except (ValueError, AttributeError):
+        pass
+    return _one_line(raw, 200)
+
+
+def _key_hint(code: int, api_key: str) -> str:
+    if code not in (401, 403):
+        return ""
+    return (" : cle du Secret refusee par la passerelle (via le mandataire)"
+            if api_key == PROXY_DUMMY_KEY else " : cle refusee")
+
+
+def _completion_probe(base_url: str, api_key: str, model_id: str, timeout: int) -> ModelCheck:
+    """POST {base}/chat/completions, un jeton : le modele liste repond-il vraiment ?"""
+    body = json.dumps({"model": model_id, "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "ok"}]}).encode()
+    req = urllib.request.Request(base_url.rstrip("/") + "/chat/completions", data=body,
+                                 headers={"Authorization": f"Bearer {api_key}",
+                                          "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:   # URL de la config du job
+            resp.read()
+    except urllib.error.HTTPError as e:
+        detail = _http_error_text(e)
+        return ModelCheck(False, f"modele `{model_id}` liste mais inutilisable : "
+                          f"chat/completions -> HTTP {e.code}{_key_hint(e.code, api_key)}"
+                          f"{' : ' + detail if detail else ''}")
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        return ModelCheck(False, f"modele `{model_id}` liste mais sans reponse a une completion "
+                          f"d'un jeton ({timeout} s) : {_one_line(str(e), 200)}")
+    return ModelCheck(True, f"passerelle OK, modele `{model_id}` repond")
+
+
 def check_opencode(model: str, env: Mapping[str, str], *, configs_dir: Path = CONFIGS_DIR,
-                   timeout: int = 20) -> ModelCheck:
+                   timeout: int = 20, completion_timeout: int = 60) -> ModelCheck:
     """GET {base}/models (API OpenAI-compatible) : la passerelle repond-elle, la cle est-elle
-    acceptee, le modele existe-t-il ? Fournisseurs `onyxia` et `custom` seulement."""
+    acceptee, le modele existe-t-il ? Puis une completion d'un jeton : le modele liste
+    repond-il ? Fournisseurs `onyxia` et `custom` seulement."""
     provider, _, model_id = model.partition("/")
     if not model_id:
         return ModelCheck(False, f"modele `{model}` : forme attendue `provider/model` "
@@ -335,11 +380,7 @@ def check_opencode(model: str, env: Mapping[str, str], *, configs_dir: Path = CO
         if e.code == 404:
             return ModelCheck(True, f"{base_url}/models absent (HTTP 404) : liste des modeles "
                               "non verifiable, pre-controle ignore", skipped=True)
-        hint = ""
-        if e.code in (401, 403):
-            hint = (" : cle du Secret refusee par la passerelle (via le mandataire)"
-                    if api_key == PROXY_DUMMY_KEY else " : cle refusee")
-        return ModelCheck(False, f"{base_url}/models -> HTTP {e.code}{hint}")
+        return ModelCheck(False, f"{base_url}/models -> HTTP {e.code}{_key_hint(e.code, api_key)}")
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         return ModelCheck(False, f"{base_url} injoignable : {_one_line(str(e), 200)}")
     except json.JSONDecodeError:
@@ -350,7 +391,7 @@ def check_opencode(model: str, env: Mapping[str, str], *, configs_dir: Path = CO
         undeclared = undeclared_in_bench(model_id, configs_dir) if provider == "onyxia" else ""
         if undeclared:
             return ModelCheck(False, undeclared)
-        return ModelCheck(True, f"passerelle OK, modele `{model_id}` disponible")
+        return _completion_probe(base_url, api_key, model_id, completion_timeout)
     shown = ", ".join(sorted(ids)[:10]) or "(liste vide)"
     return ModelCheck(False, f"modele `{model_id}` absent de {base_url}/models ; "
                       f"disponibles : {shown}{' ...' if len(ids) > 10 else ''}")

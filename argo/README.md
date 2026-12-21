@@ -46,8 +46,9 @@ Puis le pod orchestrateur, qui reçoit l'adresse du mandataire (`BENCH_MODEL_PRO
 3. génère la config du job (`bench job` → `/work/job-configs/<campagne>.yaml`, plus un job par
    modèle imposé par une tâche, aucune aujourd'hui) ;
 4. lance `harbor run` avec le plugin du banc. Avant le premier essai, `harbor run` vérifie l'agent et
-   le modèle (pré-contrôle de `bench.agents`, un appel par modèle). En cas de refus, aucun essai n'est
-   lancé et le message devient la sortie `result`. Le coupe-circuit arrête ensuite le job après
+   le modèle (pré-contrôle de `bench.agents`, une fois par modèle : liste des modèles puis
+   complétion d'un jeton). En cas de refus, aucun essai n'est lancé et le message devient la
+   sortie `result`. Le coupe-circuit arrête ensuite le job après
    `max_consecutive_failures` essais perdus d'affilée sans un token, avec la raison dans
    `bench-breaker.json` ;
 5. ingère chaque job (`bench ingest --mlflow`) : `summary.json` et `report.md` au format habituel

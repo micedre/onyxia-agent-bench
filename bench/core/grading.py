@@ -507,21 +507,38 @@ def pytest_passes(workspace: Path, *, name: str = "tests_pass", timeout: int = 3
     return Check(name, ok, 1.0 if ok else 0.0, axis="functional", detail=f"[{note}] {_tail(r)}")
 
 
+def _r_package(workspace: Path) -> bool:
+    """Le workspace est-il un paquet R (`DESCRIPTION` avec un champ `Package:`) ?"""
+    try:
+        text = (workspace / "DESCRIPTION").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return re.search(r"^Package:\s*\S", text, re.MULTILINE) is not None
+
+
 def r_tests_pass(workspace: Path, *, name: str = "tests_r_pass", timeout: int = 300) -> Check:
-    """Execute les tests testthat si Rscript est disponible ; neutre sinon."""
+    """Execute les tests testthat si Rscript est disponible ; neutre sinon.
+
+    Un paquet R passe par `testthat::test_local()`, qui charge le paquet (pkgload) avant ses
+    tests : `test_dir()` ne le charge pas, et les fonctions du paquet y manqueraient (constate
+    sur t05 : `library(monpaquet)` dans tests/testthat.R, paquet jamais installe)."""
     tests = _iter_files(workspace, ["tests/testthat/test-*.R"], include_tests=True)
     if not tests:
         return Check(name, False, 0.0, axis="functional", detail="aucun test testthat")
     if not shutil.which("Rscript"):
         return skipped(name, "Rscript absent du sandbox de notation")
+    package = _r_package(workspace)
+    expr = ('testthat::test_local(".", stop_on_failure = TRUE)' if package
+            else 'testthat::test_dir("tests/testthat", stop_on_failure=TRUE)')
     try:
-        r = subprocess.run(["Rscript", "-e", 'testthat::test_dir("tests/testthat", stop_on_failure=TRUE)'],
+        r = subprocess.run(["Rscript", "-e", expr],
                            cwd=workspace, capture_output=True, text=True, timeout=timeout,
                            env=_project_env(workspace), check=False)
     except (subprocess.TimeoutExpired, OSError) as e:
         return Check(name, False, 0.0, axis="functional", detail=f"Rscript erreur: {e}")
     ok = r.returncode == 0
     note = "[projet renv : bibliotheque de l'image] " if _renv_project(workspace) else ""
+    note += "[paquet R : test_local] " if package else ""
     return Check(name, ok, 1.0 if ok else 0.0, axis="functional", detail=note + _tail(r))
 
 

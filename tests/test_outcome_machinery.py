@@ -102,6 +102,20 @@ def test_env_extra_reaches_the_child_without_touching_os_environ(make_ws):
     assert "T_VAR" not in os.environ
 
 
+def test_reexecute_copy_skips_git_locks_but_keeps_lockfiles(make_ws):
+    """Les verrous de git (`.git/**/*.lock`) peuvent disparaitre pendant la copie (maintenance
+    de git en arriere-plan) : ils ne sont pas recopies. `uv.lock` et `renv.lock` le sont."""
+    ws = make_ws({"run.py": "import json\njson.dump({'v': 1}, open('out.json', 'w'))\n",
+                  "uv.lock": "version = 1\n", "renv.lock": "{}\n"})
+    (ws / ".git" / "objects" / "maintenance.lock").write_text("")
+    (ws / ".git" / "index.lock").write_text("")
+    chk, info = outcome.reexecute(ws, ["out.json"], timeout=120)
+    assert chk.passed, chk.detail
+    copy = info["ws"]
+    assert (copy / "uv.lock").is_file() and (copy / "renv.lock").is_file()
+    assert not list((copy / ".git").rglob("*.lock"))
+
+
 @pytest.mark.parametrize("truth,got,tol,expected", [
     ({"01": 100.0}, {"1": 100.0}, 1.0, 1.0),      # code sans zero en tete accepte via alt_key
     ({"01": 100.0}, {"01": 100.9}, 1.0, 1.0),
