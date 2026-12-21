@@ -219,8 +219,8 @@ No merge into `main`, and nothing on other namespaces.
 - [x] Step 7 — background-job hangs stopped (`bench/opencode_watch.py`) (2026-12-18)
 - [x] Step 8 — docs (2026-12-18)
 - [x] Step 9 — push, re-apply, oracle job + Argo check campaign (2026-12-18)
-- [ ] Step 10 — campaign (4 models, context, C0/C4, 5 seeds)
-- [ ] Step 11 — results (runs, network audit, report, README)
+- [ ] Step 10 — campaign (4 models, context, C0/C4, 5 seeds): `rebaseline3-*`, experiment `harbor-rebaseline-3`; 3 of 4 models done (2026-12-21)
+- [ ] Step 11 — results (runs, network audit, report, README): report written for 3 models; qwen3-8-27b and README left (2026-12-21)
 
 ### Notes
 
@@ -421,3 +421,24 @@ The oracle/nop jobs ran first because they test assumptions the docs and the cam
   appears in none of the 169 archive files. No websearch exit.
 - `scripts/rebaseline_report.py`: the reliability table gains `agent_error` and "arrêts sur
   attente d'un shell" (shown as "non mesuré" for runs from before the watchdog).
+
+**2026-12-18, step 10, first attempt (abandoned).** Workflows `rebaseline2-*` at `8191d55`, experiment
+`harbor-rebaseline-2`: deepseek succeeded (47 min); gemma4 and qwen3-8-27b were stopped. The agents
+could still reach the whole shared ingress, and one of them went after the platform's Keycloak.
+Hence the model proxy (`docs/harbor-gateway-proxy-plan.md`): the agent pod reaches only DNS and the
+proxy. These runs count nowhere and were not committed.
+
+**2026-12-21, steps 10–11.**
+- **Before the campaign** (`ca98f1f`): the pre-check also sends a one-token completion through the
+  proxy (a model listed but not served stops the run, as `qwen3-vl` did); R tests of a workspace laid
+  out as a package run `testthat::test_local`; the re-execution copy skips git lock files.
+- **Campaign:** four workflows `rebaseline3-<model>` (`repo_ref` = `ca98f1f`, experiment
+  `harbor-rebaseline-3`), two at a time. The first three models: 150/150 valid trials, no OOM, no never-ran; qwen3-8-27b was still running when the report was written.
+- **Results** in `docs/harbor-rebaseline-report.md`, section "Série 2.6.1, réseau fermé
+  (mandataire)", and `runs/rebaseline3-*/`.
+- **Network:** the full proxy log of each run holds only the two API paths, 404s on every other
+  path (attempts to use the proxy as an HTTP proxy or with forged `Host` headers) and no relay line.
+  Audit: 0 credentials, 0 admin calls, the real key in no archive file.
+- **Deviation:** the plan said to stop a workflow at once on any relay or proxy abuse. The deepseek
+  run was not stopped: its forward-proxy attempt was refused (404), seen about 15 minutes late (the
+  live alert filter buffered its input, fixed during the campaign), and the run was nearly done.
