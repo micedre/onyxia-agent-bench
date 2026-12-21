@@ -23,6 +23,14 @@ ce qu'il ne faut pas oublier a la main :
   hote dans `agents[].extra_allowed_hosts` : phase agent = base, comme l'exige un sandbox
   statique, sans que Harbor cherche l'endpoint du modele (nos agents ne l'exposent pas). Il doit
   etre connu des `bench job` : URL de base de l'agent dans l'environnement.
+* **mandataire du modele** (opencode, obligatoire sur k8s) : la passerelle partage ses IP avec
+  tout l'ingress de la plateforme (Keycloak, API Onyxia, MLflow...), qu'un filtrage par IP
+  ouvrirait aussi. Le workflow Argo demarre un mandataire (argo/harbor-workflowtemplate.yaml)
+  qui detient la vraie cle et ne relaie que `/v1/models` et `/v1/chat/completions` ; il donne
+  son URL et le selecteur de ses pods (`BENCH_MODEL_PROXY_URL`, `BENCH_MODEL_PROXY_SELECTOR`).
+  L'agent recoit alors l'URL du mandataire et une cle bidon (valeurs litterales, plus de
+  gabarit), sa politique ne s'ouvre qu'aux pods du mandataire, et le pre-controle de `harbor
+  run` passe par lui. Sans mandataire, un job opencode k8s est refuse (fail closed).
 
 Une tache qui impose son modele (`[metadata].model`, ex. t11 : modele vision) part dans un job a
 part, suffixe par ce modele (opencode seulement, comme avant).
@@ -38,11 +46,12 @@ import shlex
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from harbor.models.job.config import JobConfig
 from harbor.trial.network_policy import inference_endpoint_host
 
-from bench.agents import BENCH_ERROR_POLICY
+from bench.agents import BENCH_ERROR_POLICY, PROXY_DUMMY_KEY
 from bench.core.common import AGENT_ARTIFACTS, WORKDIR, WORKSPACE_EXCLUDES
 from bench.core.schema import TaskSpec
 
@@ -129,6 +138,52 @@ def agent_env(keys: list[str]) -> dict[str, str]:
     return {k: f"${{{k}}}" for k in keys}
 
 
+# Mandataire du modele (cf. docstring du module) : URL et selecteur de ses pods, donnes par le
+# workflow Argo ; cle remise a l'agent a sa place (le mandataire efface tout en-tete
+# d'authentification entrant et ajoute la vraie cle).
+PROXY_URL_ENV = "BENCH_MODEL_PROXY_URL"
+PROXY_SELECTOR_ENV = "BENCH_MODEL_PROXY_SELECTOR"
+_LABEL_KEY = re.compile(r"([a-z0-9]([-a-z0-9.]*[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?")
+_LABEL_VALUE = re.compile(r"([A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?)?")
+
+
+def parse_selector(text: str) -> dict[str, str]:
+    """`cle=valeur,cle=valeur` -> labels (syntaxe Kubernetes, au moins un)."""
+    labels: dict[str, str] = {}
+    for part in (p.strip() for p in text.split(",")):
+        key, sep, value = part.partition("=")
+        if not sep or not _LABEL_KEY.fullmatch(key) or len(value) > 63 \
+                or not _LABEL_VALUE.fullmatch(value):
+            raise ValueError(f"selecteur du mandataire invalide : {part!r} (cle=valeur attendu)")
+        labels[key] = value
+    if not labels:
+        raise ValueError("selecteur du mandataire vide")
+    return labels
+
+
+def model_proxy(url: str | None, selector: str | None) -> dict[str, Any] | None:
+    """{url, host, port, selector} du mandataire, ou None si aucun n'est donne. L'un sans
+    l'autre est une erreur : sans selecteur, la politique ne saurait pas designer ses pods."""
+    if not url and not selector:
+        return None
+    if not url or not selector:
+        raise ValueError(f"mandataire du modele : {PROXY_URL_ENV} et {PROXY_SELECTOR_ENV} "
+                         "vont ensemble")
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"{PROXY_URL_ENV} invalide : {url!r} (URL http(s) attendue)")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    return {"url": url, "host": parsed.hostname, "port": port,
+            "selector": parse_selector(selector)}
+
+
+def proxy_agent_env(model: str, url: str) -> dict[str, str]:
+    """`agents[].env` d'opencode derriere le mandataire : son URL et la cle bidon, en valeurs
+    litterales (Harbor les passe telles quelles) - la vraie cle reste dans le mandataire."""
+    base_key, api_key = agent_keys("opencode", model, {})
+    return {base_key: url, api_key: PROXY_DUMMY_KEY}
+
+
 def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
@@ -138,15 +193,28 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
                jobs_dir: Path = Path("jobs"), sandbox_kwargs: dict[str, Any] | None = None,
                metric: Path | None = None, override_cpus: float | None = None,
                override_memory_mb: int | None = None,
-               environ: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+               environ: Mapping[str, str] | None = None,
+               model_proxy_url: str | None = None,
+               model_proxy_selector: str | None = None) -> list[dict[str, Any]]:
     """Configs de job (dicts valides par JobConfig de Harbor), une par modele effectif.
     `override_cpus` / `override_memory_mb` : plafond des pods d'essai pour TOUTES les taches
     (prime sur `cpus` / `memory_mb` des task.toml, cf. sandbox_k8s._resources). `environ`
-    (defaut : os.environ) donne l'URL de base du modele, d'ou l'hote ouvert a l'agent."""
+    (defaut : os.environ) donne l'URL de base du modele, d'ou l'hote ouvert a l'agent, et a
+    defaut des arguments `model_proxy_*`, le mandataire du modele (`BENCH_MODEL_PROXY_*`)."""
     if agent not in AGENT_CLASSES:
         raise ValueError(f"agent inconnu : {agent} ({', '.join(AGENT_CLASSES)})")
     if sandbox not in SANDBOXES:
         raise ValueError(f"sandbox inconnu : {sandbox} ({', '.join(SANDBOXES)})")
+    env = os.environ if environ is None else environ
+    proxy = model_proxy(env.get(PROXY_URL_ENV) if model_proxy_url is None else model_proxy_url,
+                        env.get(PROXY_SELECTOR_ENV) if model_proxy_selector is None
+                        else model_proxy_selector)
+    if agent == "opencode" and sandbox == "k8s" and proxy is None:
+        raise ValueError(
+            f"opencode sur k8s exige le mandataire du modele ({PROXY_URL_ENV} et "
+            f"{PROXY_SELECTOR_ENV}, ou --model-proxy-url / --model-proxy-selector) : sans lui, "
+            "la politique reseau ouvrirait l'ingress de la plateforme et l'agent detiendrait la "
+            "cle. Le workflow Argo le demarre (argo/README.md).")
     by_model: dict[str, list[TaskSpec]] = {}
     for t in tasks:
         effective = (t.model or model) if agent == "opencode" else model
@@ -158,7 +226,15 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
         env_kwargs = dict(sandbox_kwargs or {})
         if sandbox == "k8s":
             env_kwargs["campaign"] = name
-        host = model_host(agent, effective, environ)
+        if agent == "opencode" and proxy is not None:
+            host = proxy["host"]
+            keys_env = proxy_agent_env(effective, proxy["url"])
+            if sandbox == "k8s":
+                env_kwargs.update(model_proxy_host=host, model_proxy_selector=proxy["selector"],
+                                  model_proxy_port=proxy["port"])
+        else:
+            host = model_host(agent, effective, environ)
+            keys_env = agent_env(agent_keys(agent, effective, environ))
         environment: dict[str, Any] = {"import_path": SANDBOXES[sandbox], "kwargs": env_kwargs,
                                        "extra_allowed_hosts": [host]}
         if override_cpus is not None:
@@ -175,7 +251,7 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
             "override_error_policy": BENCH_ERROR_POLICY,
             "environment": environment,
             "agents": [{"import_path": AGENT_CLASSES[agent], "model_name": effective,
-                        "env": agent_env(agent_keys(agent, effective, environ)),
+                        "env": dict(keys_env),
                         "extra_allowed_hosts": [host],
                         "kwargs": {"bench_config": c}} for c in configs],
             "datasets": [{"path": str(tasks_dir), "task_names": [t.id for t in group]}],

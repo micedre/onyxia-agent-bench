@@ -93,7 +93,9 @@ def cmd_job(args) -> None:
                           workers=args.workers, sandbox=args.sandbox,
                           jobs_dir=Path(args.jobs_dir).resolve(), sandbox_kwargs=kwargs,
                           override_cpus=args.override_cpus,
-                          override_memory_mb=args.override_memory_mb)
+                          override_memory_mb=args.override_memory_mb,
+                          model_proxy_url=args.model_proxy_url,
+                          model_proxy_selector=args.model_proxy_selector)
     except ValueError as e:
         raise SystemExit(str(e)) from e
     out_dir = Path(args.out)
@@ -107,8 +109,9 @@ def cmd_job(args) -> None:
               f"seed(s), modele {cfg['agents'][0]['model_name']}")
         print(f"  {command(path, ingest_dir=Path(args.ingest_dir) if args.ingest_dir else None)}")
     from_dotenv = getattr(args, "dotenv_keys", set())
-    missing = sorted({k for cfg in jobs for k in cfg["agents"][0]["env"]
-                      if not os.environ.get(k) or k in from_dotenv})
+    # seules les cles en gabarit `${NOM}` sont lues sur l'hote (pas celles du mandataire)
+    missing = sorted({k for cfg in jobs for k, v in cfg["agents"][0]["env"].items()
+                      if v == f"${{{k}}}" and (not os.environ.get(k) or k in from_dotenv)})
     if missing:
         hint = " (lues dans .env : set -a; . ./.env; set +a)" if from_dotenv & set(missing) else ""
         print(f"[attention] a exporter avant `harbor run` : {', '.join(missing)}{hint}")
@@ -192,6 +195,12 @@ def build_parser() -> argparse.ArgumentParser:
     pj.add_argument("--mem-request", default="2Gi", help="memoire demandee (plancher, k8s)")
     pj.add_argument("--trial-image", default=None,
                     help="image des pods d'essai (k8s) ; defaut : celle de chaque task.toml")
+    pj.add_argument("--model-proxy-url", default=None,
+                    help="URL du mandataire du modele (defaut : $BENCH_MODEL_PROXY_URL) ; "
+                         "obligatoire pour opencode sur k8s")
+    pj.add_argument("--model-proxy-selector", default=None,
+                    help="labels de ses pods, cle=valeur,... (defaut : "
+                         "$BENCH_MODEL_PROXY_SELECTOR)")
     pj.add_argument("--name", default=None,
                     help="nom du job (et label bench/campaign de ses pods k8s) ; unique")
     pj.add_argument("--tasks-dir", default=str(TASKS_DIR))

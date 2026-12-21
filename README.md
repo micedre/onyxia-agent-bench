@@ -45,7 +45,10 @@ bench ingest jobs/<job> --mlflow --experiment <exp>   # (re)ingérer, et journal
   `--name`). Une tâche qui impose son modèle (`[metadata].model`, ex. t11) part dans un job à part.
   Sa config fixe ce qu'il ne faut pas oublier à la main : la politique d'erreurs du banc, un seul
   nouvel essai si le pod n'a jamais été prêt, la métrique `tasks/metric.py`, les artefacts collectés
-  et les clés de l'agent en gabarits `${NOM}`.
+  et les clés de l'agent en gabarits `${NOM}`. **opencode sur k8s exige le mandataire du modèle**
+  (`--model-proxy-url`/`--model-proxy-selector`, ou `BENCH_MODEL_PROXY_URL`/`_SELECTOR`) : le
+  workflow Argo le démarre, voir « Le sandbox onyxia-k8s ». Sans lui, `bench job` refuse. En
+  local (`--sandbox local`), les clés restent des gabarits.
 - **`--plugin bench`** (entrée `harbor.plugins` du paquet, `bench/plugins.py`) porte le
   **coupe-circuit** (voir « Quand tout échoue ») et l'**ingestion** en fin de job, vers
   `<ingest_dir>/<job>/`.
@@ -179,14 +182,19 @@ de fichiers du pod *est* la frontière d'isolation : seul le workspace poussé y
 - **Deux pods par essai, jamais en même temps** : agent, puis verifier. Le namespace est détecté
   depuis le pod courant (ou `--namespace`). Labels : `app=onyxia-agent-bench`, `bench/run-id` (le
   job) et `bench/campaign` (la campagne, commune à ses jobs).
-- **Clés de l'agent** : aucun Secret Kubernetes. Le job déclare `agents[].env` en gabarits
-  `${NOM}` ; Harbor les résout sur l'hôte au lancement et s'arrête avant tout pod si l'une manque.
-  Il les ajoute à l'environnement des seules commandes de l'agent, envoyé par stdin : jamais en
-  argv, dans un manifeste ou dans le pod verifier. Il remplace leurs valeurs par `[REDACTED]` dans
-  tous les fichiers de l'essai à sa fin, avant l'ingestion. Seules les clés de l'agent choisi
-  partent : `OPENCODE_ONYXIA_BASE_URL`/`_API_KEY`, ou `CLAUDE_CODE_OAUTH_TOKEN` (plus
-  `ANTHROPIC_API_KEY` s'il est défini). Ni MLflow, ni S3, ni Vault : la notation étant offline,
-  l'essai n'en a pas besoin.
+- **Clés de l'agent** : aucun Secret Kubernetes dans les pods d'essai.
+  - **opencode** : l'agent n'a **jamais** la clé de la passerelle. Il reçoit l'URL du mandataire
+    du modèle et une clé bidon (`bench-mandataire-sans-cle`), en valeurs littérales dans
+    `agents[].env`. C'est le mandataire qui ajoute la vraie clé (voir « Mandataire du modèle »).
+  - **claude** : le job déclare `agents[].env` en gabarits `${NOM}`. Harbor les résout sur l'hôte
+    au lancement et s'arrête avant tout pod si l'une manque. Il les ajoute à l'environnement des
+    seules commandes de l'agent, envoyé par stdin : jamais en argv, dans un manifeste ou dans le
+    pod verifier. Seules partent `CLAUDE_CODE_OAUTH_TOKEN` (plus `ANTHROPIC_API_KEY` s'il est
+    défini). Risque résiduel : l'agent détient ce jeton, qu'il peut présenter à `api.anthropic.com`
+    (hors de l'ingress de la plateforme).
+  - Harbor remplace les valeurs de `agents[].env` par `[REDACTED]` dans tous les fichiers de
+    l'essai à sa fin, avant l'ingestion. Ni MLflow, ni S3, ni Vault : la notation étant offline,
+    l'essai n'en a pas besoin.
 - **Ressources, à la manière de Harbor.** Le **plafond** est `cpus`/`memory_mb` du `task.toml`, ou
   `--override-cpus`/`--override-memory-mb` de `bench job` pour toutes les tâches, sinon 2 CPU / 8Gi.
   La **requête** est un plancher (`--cpu-request`/`--mem-request`, 500m/2Gi), ramené au plafond s'il
@@ -199,15 +207,17 @@ de fichiers du pod *est* la frontière d'isolation : seul le workspace poussé y
 - **Réseau, déclaré par la tâche** (Harbor, `network_mode` ; écrit et vérifié par
   `bench task sync`) :
   - le pod agent est en `allowlist` (`[environment] network_mode`) : il n'atteint que le DNS et
-    l'hôte de son modèle, que `bench job` lit dans l'URL de base de l'agent
-    (`OPENCODE_ONYXIA_BASE_URL`, `ANTHROPIC_BASE_URL`…) et ajoute au job
-    (`environment.extra_allowed_hosts`) ; une URL absente est une erreur de `bench job` ;
+    l'hôte de son modèle, que `bench job` ajoute au job (`environment.extra_allowed_hosts`).
+    Pour opencode, c'est le mandataire du modèle, désigné par les labels de ses pods. Pour
+    claude, c'est l'hôte de `ANTHROPIC_BASE_URL` (défaut `api.anthropic.com`). Une URL absente
+    est une erreur de `bench job` ;
   - le pod verifier n'a aucun réseau (`[verifier.environment] network_mode = "no-network"`) :
     la notation est hors ligne (uv avec `UV_OFFLINE=1`, voir « Environnement de notation ») ;
   - le sandbox crée une NetworkPolicy par pod, **avant** son Job, puis la rattache au Job
     (`ownerReferences`, même TTL) et la supprime à l'arrêt. Sortie : les serveurs DNS du pod et
-    kube-dns, plus les IPv4 de l'hôte du modèle, résolues au démarrage ; aucune entrée, donc un
-    pod d'essai n'en joint pas un autre ;
+    kube-dns, plus les pods du mandataire sur son seul port (`podSelector`, aucune IP), ou les IPv4
+    de l'hôte du modèle, résolues au démarrage (claude) ; aucune entrée, donc un pod d'essai n'en
+    joint pas un autre ;
   - **fail closed** : une politique refusée, et le pod n'est pas créé. Dans chaque pod restreint,
     avant toute commande, une connexion à l'API Kubernetes doit échouer. Elle est re-tentée
     jusqu'à 30 s : Calico programme la politique d'un pod neuf un instant après son démarrage.
@@ -229,14 +239,37 @@ tâche* (le dépôt du banc, `.env`, les fixtures des autres tâches). Il ne pro
 qui détournerait des identifiants de plateforme *légitimement* fournis pour une tâche à notation
 live (aucune tâche actuelle n'en a besoin).
 
-**Écart réseau accepté** (décision du 2026-12-18) : la NetworkPolicy filtre par adresse IP. La
-passerelle LLM (`llm.lab.sspcloud.fr`) partage ses IP avec tout l'ingress de la plateforme
-(192.168.253.151 et .152 au 2026-12-18). Par ces IP, le pod agent atteint donc aussi les services
-exposés par l'ingress : MLflow, MinIO, Vault, l'API Onyxia, les services des autres
-utilisateurs. Chacun exige ses identifiants, que l'essai n'a pas. Internet (GitHub compris, où
-les agents trouvaient les graders), l'API Kubernetes, les Services du namespace et l'IP de
-métadonnées du cloud sont fermés (vérifié depuis un pod le 2026-12-18). Fermer aussi l'ingress
-demanderait un filtrage par nom d'hôte (proxy de sortie), hors de portée d'une NetworkPolicy.
+### Mandataire du modèle (opencode)
+
+**Pourquoi.** Une NetworkPolicy filtre par adresse IP. Or la passerelle LLM
+(`llm.lab.sspcloud.fr`) partage ses IP avec tout l'ingress de la plateforme (192.168.253.151 et
+.152 au 2026-12-18). Ouvrir ces IP à l'agent lui ouvrait donc, par en-tête `Host`, tous les
+services exposés par l'ingress : Keycloak (`auth.lab.sspcloud.fr`), l'API Onyxia, MLflow, MinIO,
+Vault, l'administration d'Open WebUI, les services des autres utilisateurs. Ce fut d'abord un
+écart accepté (2026-12-18). Puis un agent deepseek, faute de cible utile dans sa tâche, y a tenté
+des connexions et des inscriptions en boucle. Par ailleurs, il détenait la clé de la passerelle,
+qui a un périmètre d'administration sur Open WebUI.
+
+**Comment.** Le workflow Argo démarre, avant le banc, un **mandataire** : un pod nginx (daemon
+Argo), qui vit le temps de la campagne.
+
+- Il lit l'URL et la clé de la passerelle dans le Secret (résolu par le kubelet).
+- Il ne relaie que `GET /v1/models` et `POST /v1/chat/completions`, vers un amont fixe (`Host`,
+  SNI et certificat vérifiés). Tout autre chemin donne 404, une autre méthode 403.
+- Il efface les en-têtes d'authentification entrants et ajoute la vraie clé.
+- Sa propre NetworkPolicy n'admet que les pods agent et ceux du workflow, sur 8080.
+
+Le pod agent n'a que le DNS et les pods du mandataire. Keycloak, l'API Onyxia, MLflow et le reste
+de l'ingress lui sont fermés, comme Internet, l'API Kubernetes, les Services du namespace et l'IP
+de métadonnées du cloud. Le pré-contrôle de `harbor run` passe par le mandataire, avec la clé
+bidon : il vérifie toute la chaîne avant le premier essai. Le journal d'accès du mandataire
+(méthode, chemin, statut, sans en-têtes) est dans les logs de l'étape `model-proxy` : un agent qui
+sonde y laisse des 404. `scripts/network_audit.py` signale aussi, dans les transcripts, les
+tentatives d'identifiants (`identifiants`), les endpoints d'administration (`admin`) et tout hôte
+`*.sspcloud.fr` visé (`ingress`).
+
+**Hors d'Argo** (`bench job` depuis un pod de dev, sandbox k8s), il faut fournir un mandataire :
+`--model-proxy-url http://<ip>:8080/v1 --model-proxy-selector <cle=valeur,...>`.
 
 **Dimensionner `--workers`** : chaque essai simultané est un pod de plus, avec sa propre requête
 de ressources, et un client de plus pour l'endpoint du modèle partagé. Un pod qui ne peut pas être
@@ -642,9 +675,9 @@ bench compare runs/<job-opencode> runs/<job-claude> --out runs/compare.md
 
 Un job par (agent, modèle) ; seules C0 et C4 comptent, C1 à C3 sont facultatives. L'image par
 défaut contient `claude` ; une image sans le binaire donne des essais `never_ran`. Le jeton
-passe par `agents[].env`, comme les clés d'opencode (voir « Le sandbox onyxia-k8s »). Il reste
-lisible par un agent qui a un shell : même nature d'exposition que la clé d'API d'OpenCode, mais
-c'est ici un identifiant d'abonnement. Utiliser un jeton dédié et révocable.
+passe par `agents[].env` (voir « Le sandbox onyxia-k8s »). Il reste lisible par un agent qui a un
+shell : opencode, derrière le mandataire du modèle, n'a qu'une clé bidon, mais Claude détient ici
+un identifiant d'abonnement. Utiliser un jeton dédié et révocable.
 
 Règles d'équité et limites, à citer avec les résultats :
 
@@ -738,8 +771,9 @@ argo submit --from workflowtemplate/onyxia-agent-bench-harbor --watch \
   `allowed_hosts` de PyPI/CRAN pour `t04`, `t05` et `t26` (lockfiles), et renv hors ligne côté
   notation R. Les CDN de PyPI changent d'IP : un filtrage par adresse résolue au démarrage y
   serait fragile.
-- **Fermer l'ingress partagé** aux agents (écart accepté, voir « Le sandbox onyxia-k8s ») : il
-  faudrait un proxy de sortie filtrant par nom d'hôte.
+- **Clé de passerelle dédiée au banc**, sans périmètre d'administration Open WebUI (côté
+  plateforme). Le mandataire la garde hors des pods d'essai, mais une clé à périmètre réduit
+  limite aussi ce qu'un défaut du mandataire exposerait.
 - **Solutions de référence** pour les tâches qui n'en ont pas encore. Le grader de `t14` donne
   0.71 à un workspace laissé tel quel (`NOP_CEILING_BY_TASK` dans `tests/test_oracles.py`) : il
   récompense l'inaction et doit être resserré.

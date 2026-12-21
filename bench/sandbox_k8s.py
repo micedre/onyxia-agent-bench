@@ -27,8 +27,10 @@ Points d'attention (cf. docs/harbor-rewrite-plan.md) :
   pod ne tourne ouvert) et rattachee a lui : `no-network` = aucune sortie ; `allowlist` = le DNS
   du cluster et les IPv4 des hotes autorises, resolues ici au demarrage. Filtrage PAR IP : un
   hote derriere une IP partagee (l'ingress de la plateforme, qui porte aussi la passerelle LLM)
-  ouvre tout ce que sert cette IP (cf. README). Le premier pod restreint de chaque processus
-  verifie que la politique s'applique (API Kubernetes injoignable), sinon tout s'arrete.
+  ouvre tout ce que sert cette IP. D'ou le mandataire du modele (`model_proxy_*`) : l'agent ne
+  joint que ses pods (selecteur de labels, un port), qui ne relaient que l'API du modele et
+  detiennent seuls la cle (cf. README). Chaque pod restreint verifie que sa politique
+  s'applique (API Kubernetes injoignable), sinon l'essai s'arrete.
 * Annulation (timeout agent) : le processus distant est tue par groupe de processus.
 """
 from __future__ import annotations
@@ -177,6 +179,15 @@ class OnyxiaK8sOptions(EnvironmentOptions):
     mem_request: str = Field(default="2Gi", description="Memoire demandee (plancher).")
     cpu_limit: str = Field(default="2", description="Plafond CPU sans valeur de tache/job.")
     mem_limit: str = Field(default="8Gi", description="Plafond memoire sans valeur de tache/job.")
+    # Mandataire du modele (pod du namespace, demarre par le workflow Argo : argo/README.md).
+    # L'hote du mandataire dans la liste blanche devient une regle a selecteur de pods, sur son
+    # seul port : son IP de pod peut changer, et une NetworkPolicy ne doit pas raisonner en IP
+    # de pod. Renseignes par `bench job` (jobgen) quand le mandataire est fourni.
+    model_proxy_host: str | None = Field(
+        default=None, description="Hote du mandataire du modele (tel qu'en liste blanche).")
+    model_proxy_selector: dict[str, str] | None = Field(
+        default=None, description="Labels des pods du mandataire (podSelector).")
+    model_proxy_port: int = Field(default=8080, description="Port du mandataire.")
 
 
 _MEM_UNITS = {"": 1, "k": 10**3, "M": 10**6, "G": 10**9, "T": 10**12,
@@ -280,9 +291,11 @@ def allowlist_cidrs(hosts: list[str], resolve=None) -> dict[str, list[str]]:
 
 def network_policy_manifest(name: str, namespace: str, labels: dict[str, str],
                             mode: NetworkMode, cidrs: list[str],
-                            dns: list[str]) -> dict | None:
+                            dns: list[str], *, pods: dict[str, str] | None = None,
+                            pods_port: int | None = None) -> dict | None:
     """NetworkPolicy des pods du Job `name` (None si `public`) : aucune entree ; en sortie,
-    rien (`no-network`) ou le DNS et les CIDR autorises (`allowlist`)."""
+    rien (`no-network`) ou le DNS et les CIDR autorises (`allowlist`), plus les pods de labels
+    `pods` (le mandataire du modele) sur leur seul port `pods_port`."""
     if mode == NetworkMode.PUBLIC:
         return None
     egress: list[dict[str, Any]] = []
@@ -291,6 +304,11 @@ def network_policy_manifest(name: str, namespace: str, labels: dict[str, str],
                        "ports": DNS_PORTS})
         if cidrs:
             egress.append({"to": [{"ipBlock": {"cidr": c}} for c in sorted(set(cidrs))]})
+        if pods:
+            if not pods_port:
+                raise ValueError("pods autorises sans port")
+            egress.append({"to": [{"podSelector": {"matchLabels": dict(pods)}}],
+                           "ports": [{"protocol": "TCP", "port": pods_port}]})
     return {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
             "metadata": {"name": name, "namespace": namespace, "labels": labels},
             "spec": {"podSelector": {"matchLabels": {LABEL_JOB_NAME: name}},
@@ -535,14 +553,26 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         """NetworkPolicy de cet essai d'apres la politique de Harbor (None : reseau ouvert).
         Resout les noms autorises (bloquant : a appeler hors de la boucle)."""
         policy = self.network_policy
+        opts = self._opts
         cidrs: list[str] = []
+        pods: dict[str, str] | None = None
         if policy.network_mode == NetworkMode.ALLOWLIST:
-            resolved = allowlist_cidrs(list(policy.allowed_hosts))
-            for host, blocks in resolved.items():
+            hosts = list(policy.allowed_hosts)
+            proxy = opts.model_proxy_host
+            if proxy and proxy in hosts:
+                if not opts.model_proxy_selector:
+                    raise ValueError(f"mandataire {proxy} sans model_proxy_selector : la "
+                                     "politique ne saurait pas designer ses pods")
+                hosts.remove(proxy)
+                pods = opts.model_proxy_selector
+                self.logger.info(f"reseau {self.role} : {proxy} -> pods {pods} "
+                                 f"port {opts.model_proxy_port}")
+            for host, blocks in allowlist_cidrs(hosts).items():
                 self.logger.info(f"reseau {self.role} : {host} -> {', '.join(blocks)}")
                 cidrs += blocks
         return network_policy_manifest(self._job_name, self._namespace, self._labels(),
-                                       policy.network_mode, cidrs, dns_servers())
+                                       policy.network_mode, cidrs, dns_servers(), pods=pods,
+                                       pods_port=opts.model_proxy_port)
 
     def _manifest(self) -> dict:
         opts = self._opts

@@ -12,8 +12,18 @@ from pathlib import Path
 import pytest
 import yaml
 
+from bench.agents import PROXY_DUMMY_KEY
 from bench.core.registry import discover_tasks
-from bench.jobgen import agent_env, agent_keys, build_jobs, command, model_host, select_tasks
+from bench.jobgen import (
+    agent_env,
+    agent_keys,
+    build_jobs,
+    command,
+    model_host,
+    model_proxy,
+    parse_selector,
+    select_tasks,
+)
 from bench.plugins import BREAKER_FILE
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -74,6 +84,23 @@ def _run_job(tmp_path, env, *, seeds: int, extra: list[str] = ()) -> tuple[Path,
 
 
 GATEWAY_ENV = {"OPENCODE_ONYXIA_BASE_URL": "https://llm.example.org/api"}
+# mandataire du modele, comme le donne le workflow Argo (IP du pod daemon, labels de ses pods)
+PROXY_URL = "http://10.233.1.5:8080/v1"
+PROXY_SELECTOR = "bench/role=model-proxy,workflows.argoproj.io/workflow=wf-1"
+PROXY_LABELS = {"bench/role": "model-proxy", "workflows.argoproj.io/workflow": "wf-1"}
+PROXY_ENV = {"BENCH_MODEL_PROXY_URL": PROXY_URL, "BENCH_MODEL_PROXY_SELECTOR": PROXY_SELECTOR}
+PROXY_KWARGS = {"model_proxy_host": "10.233.1.5", "model_proxy_selector": PROXY_LABELS,
+                "model_proxy_port": 8080}
+
+
+@pytest.fixture
+def proxy_env(monkeypatch):
+    """Environnement du pod orchestrateur d'Argo : vraie URL et vraie cle (Secret), plus le
+    mandataire."""
+    monkeypatch.setenv("OPENCODE_ONYXIA_BASE_URL", "https://llm.example.org/api")
+    monkeypatch.setenv("OPENCODE_ONYXIA_API_KEY", "sk-vraie-cle")
+    for k, v in PROXY_ENV.items():
+        monkeypatch.setenv(k, v)
 
 
 def test_job_config_is_complete():
@@ -81,11 +108,12 @@ def test_job_config_is_complete():
     chosen = select_tasks(tasks, None, "context")
     jobs = build_jobs(name="camp", agent="opencode", model="onyxia/qwen4-35b-moe",
                       configs=["C0", "C4"], tasks=list(tasks.values()), tasks_dir=REPO / "tasks",
-                      seeds=5, workers=4, environ=GATEWAY_ENV)
+                      seeds=5, workers=4, environ={**GATEWAY_ENV, **PROXY_ENV})
     assert chosen and all(t.suite == "context" for t in chosen)
     main = jobs[0]
-    # label de campagne (menage Argo) ; le label du job vient du dossier du job (sandbox_k8s)
-    assert main["environment"]["kwargs"] == {"campaign": "camp"}
+    # label de campagne (menage Argo) ; le label du job vient du dossier du job (sandbox_k8s) ;
+    # le mandataire, que la politique du pod agent designe par ses labels
+    assert main["environment"]["kwargs"] == {"campaign": "camp", **PROXY_KWARGS}
     assert main["override_error_policy"]["BenchAgentNoOutputError"]["should_grade"] is False
     assert main["retry"] == {"max_retries": 1, "include_exceptions": ["EnvironmentStartTimeoutError"]}
     assert [a["kwargs"]["bench_config"] for a in main["agents"]] == ["C0", "C4"]
@@ -95,24 +123,26 @@ def test_job_config_is_complete():
     for job in jobs[1:]:
         assert job["job_name"].startswith("camp--") and job["agents"][0]["model_name"] != \
             "onyxia/qwen4-35b-moe"
-        assert job["environment"]["kwargs"] == {"campaign": "camp"}
+        assert job["environment"]["kwargs"] == {"campaign": "camp", **PROXY_KWARGS}
     all_ids = sorted(i for j in jobs for i in j["datasets"][0]["task_names"])
     assert all_ids == sorted(tasks)
     with pytest.raises(ValueError, match="inconnues"):
         select_tasks(tasks, "t01_s3_parquet,t14_fix_pipeline", "context")
     assert agent_keys("claude", "claude-opus-5-5", {}) == ["CLAUDE_CODE_OAUTH_TOKEN"]
     assert agent_keys("opencode", "custom/m", {})[0] == "OPENCODE_CUSTOM_BASE_URL"
-    # cles par gabarit dans chaque agent (Harbor les resout), jamais en option du sandbox
-    for a in main["agents"]:
-        assert a["env"] == {"OPENCODE_ONYXIA_BASE_URL": "${OPENCODE_ONYXIA_BASE_URL}",
-                            "OPENCODE_ONYXIA_API_KEY": "${OPENCODE_ONYXIA_API_KEY}"}
-    assert "secret_keys" not in main["environment"]["kwargs"]
-    # seule sortie reseau du pod agent (avec le DNS) : l'hote de son modele, lu dans son URL ;
-    # au niveau de l'environnement (base du pod agent, jamais du verifier) et de l'agent (phase
-    # = base : sandbox statique)
+    # l'agent parle au mandataire avec une cle bidon (valeurs litterales) : ni la vraie cle ni
+    # son gabarit, jamais en option du sandbox
     for job in jobs:
-        assert job["environment"]["extra_allowed_hosts"] == ["llm.example.org"]
-        assert all(a["extra_allowed_hosts"] == ["llm.example.org"] for a in job["agents"])
+        for a in job["agents"]:
+            assert a["env"] == {"OPENCODE_ONYXIA_BASE_URL": PROXY_URL,
+                                "OPENCODE_ONYXIA_API_KEY": PROXY_DUMMY_KEY}
+    assert "secret_keys" not in main["environment"]["kwargs"]
+    # seule sortie reseau du pod agent (avec le DNS) : le mandataire ; au niveau de
+    # l'environnement (base du pod agent, jamais du verifier) et de l'agent (phase = base :
+    # sandbox statique). Plus la passerelle, dont les IP sont celles de tout l'ingress.
+    for job in jobs:
+        assert job["environment"]["extra_allowed_hosts"] == ["10.233.1.5"]
+        assert all(a["extra_allowed_hosts"] == ["10.233.1.5"] for a in job["agents"])
     # artefacts au niveau du job (aucune tache n'en declare) : workspace avec son historique git
     # (les graders le lisent), sans ce qui est reconstructible, et sortie brute de l'agent
     ws, *agent_out = main["artifacts"]
@@ -124,6 +154,52 @@ def test_job_config_is_complete():
     assert "MLFLOW_TRACKING_PASSWORD" in str(e.value)
     cmd = command(Path("j.yaml"))
     assert "--plugin bench" in cmd and "PYTHONPATH" not in cmd
+
+
+def _context_jobs(*, model="onyxia/qwen4-35b-moe", **kw):
+    tasks = discover_tasks(REPO / "tasks")
+    return build_jobs(name="camp", model=model, configs=["C0"], tasks=list(tasks.values()),
+                      tasks_dir=REPO / "tasks", seeds=1, workers=1, **kw)
+
+
+def test_k8s_opencode_refuses_to_run_without_the_proxy():
+    """Fail closed : sans mandataire, la politique ouvrirait les IP de l'ingress (Keycloak, API
+    Onyxia...) et l'agent aurait la vraie cle. Le sandbox local (aucun filtrage) et Claude
+    (api.anthropic.com, hors de l'ingress) ne sont pas concernes."""
+    with pytest.raises(ValueError, match="mandataire"):
+        _context_jobs(agent="opencode", environ=GATEWAY_ENV)
+    local = _context_jobs(agent="opencode", sandbox="local", environ=GATEWAY_ENV)
+    assert local[0]["agents"][0]["env"] == {
+        "OPENCODE_ONYXIA_BASE_URL": "${OPENCODE_ONYXIA_BASE_URL}",
+        "OPENCODE_ONYXIA_API_KEY": "${OPENCODE_ONYXIA_API_KEY}"}
+    assert local[0]["environment"]["extra_allowed_hosts"] == ["llm.example.org"]
+    (claude,) = _context_jobs(agent="claude", model="claude-opus-5-5", environ={})
+    assert claude["agents"][0]["env"] == {"CLAUDE_CODE_OAUTH_TOKEN": "${CLAUDE_CODE_OAUTH_TOKEN}"}
+    assert "model_proxy_host" not in claude["environment"]["kwargs"]
+
+
+def test_proxy_arguments_win_over_the_environment_and_go_together():
+    jobs = _context_jobs(agent="opencode", environ=GATEWAY_ENV,
+                         model_proxy_url="https://proxy.ns.svc:9443/v1",
+                         model_proxy_selector="app=p")
+    kwargs = jobs[0]["environment"]["kwargs"]
+    assert (kwargs["model_proxy_host"], kwargs["model_proxy_port"]) == ("proxy.ns.svc", 9443)
+    assert kwargs["model_proxy_selector"] == {"app": "p"}
+    assert model_proxy(None, None) is None
+    for url, sel in ((PROXY_URL, None), (None, PROXY_SELECTOR), ("10.0.0.1:8080", "a=b")):
+        with pytest.raises(ValueError):
+            model_proxy(url, sel)
+    assert model_proxy("http://p/v1", "a=b")["port"] == 80
+    assert parse_selector(PROXY_SELECTOR) == PROXY_LABELS
+    for bad in ("", "a", "a=b,", "a b=c", "a=" + "x" * 64, "a=-b"):
+        with pytest.raises(ValueError):
+            parse_selector(bad)
+
+
+def test_custom_provider_goes_through_the_proxy_too():
+    (cfg,) = _context_jobs(agent="opencode", model="custom/m", environ=PROXY_ENV)[:1]
+    assert cfg["agents"][0]["env"] == {"OPENCODE_CUSTOM_BASE_URL": PROXY_URL,
+                                       "OPENCODE_CUSTOM_API_KEY": PROXY_DUMMY_KEY}
 
 
 @pytest.mark.parametrize("agent, model, environ, host", [
@@ -140,26 +216,53 @@ def test_model_host_comes_from_the_agent_base_url(agent, model, environ, host):
 
 @pytest.mark.parametrize("environ", [{}, {"OPENCODE_ONYXIA_BASE_URL": "llm.example.org"}])
 def test_bench_job_refuses_a_missing_model_url(tmp_path, monkeypatch, environ):
-    """Sans URL du modele, l'agent n'aurait aucune sortie reseau vers lui : erreur des `bench
-    job`, avant d'ecrire quoi que ce soit."""
+    """Sans URL du modele (sandbox local : pas de mandataire), l'agent n'aurait aucune sortie
+    reseau vers lui : erreur des `bench job`, avant d'ecrire quoi que ce soit."""
     from bench.cli import main
-    monkeypatch.delenv("OPENCODE_ONYXIA_BASE_URL", raising=False)
+    for k in ("OPENCODE_ONYXIA_BASE_URL", *PROXY_ENV):
+        monkeypatch.delenv(k, raising=False)
     for k, v in environ.items():
         monkeypatch.setenv(k, v)
     with pytest.raises(SystemExit, match="OPENCODE_ONYXIA_BASE_URL"):
+        main(["job", "--suite", "context", "--seeds", "1", "--name", "camp", "--sandbox",
+              "local", "--out", str(tmp_path / "cfg"), "--ingest-dir", ""])
+    assert not (tmp_path / "cfg").exists()
+
+
+def test_bench_job_refuses_k8s_opencode_without_proxy(tmp_path, monkeypatch):
+    from bench.cli import main
+    monkeypatch.setenv("OPENCODE_ONYXIA_BASE_URL", "https://llm.example.org/api")
+    for k in PROXY_ENV:
+        monkeypatch.delenv(k, raising=False)
+    with pytest.raises(SystemExit, match="mandataire"):
         main(["job", "--suite", "context", "--seeds", "1", "--name", "camp",
               "--namespace", "ns", "--out", str(tmp_path / "cfg"), "--ingest-dir", ""])
     assert not (tmp_path / "cfg").exists()
 
 
+def test_bench_job_with_the_proxy_needs_no_key_on_the_host(tmp_path, monkeypatch, capsys):
+    """Derriere le mandataire, `harbor run` ne lit aucune cle de l'agent sur l'hote : rien a
+    signaler, et la vraie cle n'apparait nulle part dans la config."""
+    from bench.cli import main
+    monkeypatch.setenv("OPENCODE_ONYXIA_API_KEY", "sk-vraie-cle")
+    monkeypatch.delenv("OPENCODE_ONYXIA_BASE_URL", raising=False)
+    main(["job", "--suite", "context", "--seeds", "1", "--name", "camp", "--namespace", "ns",
+          "--out", str(tmp_path), "--ingest-dir", "", "--model-proxy-url", PROXY_URL,
+          "--model-proxy-selector", PROXY_SELECTOR])
+    assert "[attention]" not in capsys.readouterr().out
+    text = (tmp_path / "camp.yaml").read_text()
+    assert "sk-vraie-cle" not in text and "${OPENCODE_ONYXIA_API_KEY}" not in text
+    cfg = yaml.safe_load(text)
+    assert cfg["environment"]["kwargs"]["model_proxy_selector"] == PROXY_LABELS
+
+
 @pytest.mark.parametrize("extra, image", [([], None),
                                           (["--trial-image", "example.org/img:2"],
                                            "example.org/img:2")])
-def test_bench_job_passes_resources_and_trial_image(tmp_path, monkeypatch, extra, image):
+def test_bench_job_passes_resources_and_trial_image(tmp_path, proxy_env, extra, image):
     """`bench job` (k8s) : planchers 500m/2Gi par defaut, aucun plafond impose (celui de la
     tache ou du sandbox), et --trial-image va au sandbox (option `image`)."""
     from bench.cli import main
-    monkeypatch.setenv("OPENCODE_ONYXIA_BASE_URL", "https://llm.example.org/api")
     main(["job", "--suite", "context", "--seeds", "1", "--name", "camp", "--namespace", "ns",
           "--out", str(tmp_path), "--ingest-dir", "", *extra])
     cfg = yaml.safe_load((tmp_path / "camp.yaml").read_text())
@@ -169,13 +272,12 @@ def test_bench_job_passes_resources_and_trial_image(tmp_path, monkeypatch, extra
     assert kwargs.get("image") == image
 
 
-def test_bench_job_overrides_become_harbor_overrides(tmp_path, monkeypatch):
+def test_bench_job_overrides_become_harbor_overrides(tmp_path, proxy_env):
     """--override-cpus / --override-memory-mb -> `environment.override_*` du job (Harbor les
     applique a chaque tache, le sandbox en fait le plafond)."""
     from harbor.models.job.config import JobConfig
 
     from bench.cli import main
-    monkeypatch.setenv("OPENCODE_ONYXIA_BASE_URL", "https://llm.example.org/api")
     main(["job", "--suite", "context", "--seeds", "1", "--name", "camp", "--namespace", "ns",
           "--out", str(tmp_path), "--ingest-dir", "", "--override-cpus", "1.5",
           "--override-memory-mb", "12288", "--mem-request", "4Gi"])
@@ -187,14 +289,15 @@ def test_bench_job_overrides_become_harbor_overrides(tmp_path, monkeypatch):
 
 def test_bench_job_flags_keys_only_found_in_dotenv(tmp_path, monkeypatch, capsys):
     """`bench job` lit le .env du depot, `harbor run` non : une cle qui n'y est que la doit etre
-    signalee, sans quoi la commande affichee echoue au lancement (variable absente)."""
+    signalee, sans quoi la commande affichee echoue au lancement (variable absente). Sandbox
+    local : les cles y restent des gabarits (pas de mandataire)."""
     import bench.cli
     (tmp_path / ".env").write_text("OPENCODE_ONYXIA_API_KEY=k-from-dotenv\n")
     monkeypatch.setattr(bench.cli, "REPO", tmp_path)
     monkeypatch.delenv("OPENCODE_ONYXIA_API_KEY", raising=False)
     monkeypatch.setenv("OPENCODE_ONYXIA_BASE_URL", "http://exported")
     bench.cli.main(["job", "--suite", "context", "--seeds", "1", "--name", "camp",
-                    "--namespace", "ns", "--out", str(tmp_path / "cfg"), "--ingest-dir", ""])
+                    "--sandbox", "local", "--out", str(tmp_path / "cfg"), "--ingest-dir", ""])
     out = capsys.readouterr().out
     warning = next(line for line in out.splitlines() if line.startswith("[attention]"))
     assert "OPENCODE_ONYXIA_API_KEY" in warning and "set -a; . ./.env" in warning

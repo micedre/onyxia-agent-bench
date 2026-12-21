@@ -10,7 +10,10 @@ from pathlib import Path
 import pytest
 import yaml
 
-from bench.sandbox_k8s import APP_VALUE, DEFAULT_POD_IMAGE, LABEL_APP, LABEL_CAMPAIGN
+from bench.agents import PROXY_DUMMY_KEY
+from bench.core.common import ROLE_AGENT
+from bench.jobgen import model_proxy
+from bench.sandbox_k8s import APP_VALUE, DEFAULT_POD_IMAGE, LABEL_APP, LABEL_CAMPAIGN, LABEL_ROLE
 
 REPO = Path(__file__).resolve().parent.parent
 TEMPLATE_TEXT = (REPO / "argo/harbor-workflowtemplate.yaml").read_text(encoding="utf-8")
@@ -19,7 +22,11 @@ RBAC = list(yaml.safe_load_all((REPO / "argo/rbac.yaml").read_text(encoding="utf
 PARAMS = {p["name"]: p for p in TEMPLATE["spec"]["arguments"]["parameters"]}
 BENCH = next(t for t in TEMPLATE["spec"]["templates"] if t["name"] == "benchmark")
 CLEANUP = next(t for t in TEMPLATE["spec"]["templates"] if t["name"] == "cleanup")
+CAMPAIGN = next(t for t in TEMPLATE["spec"]["templates"] if t["name"] == "campaign")
+PROXY = next(t for t in TEMPLATE["spec"]["templates"] if t["name"] == "model-proxy")
+PROXY_POLICY = next(t for t in TEMPLATE["spec"]["templates"] if t["name"] == "model-proxy-policy")
 SOURCE = BENCH["script"]["source"]
+PROXY_SCRIPT = PROXY["container"]["args"][0]
 
 
 def _env(template) -> dict:
@@ -64,7 +71,9 @@ def test_script_never_interpolates_parameters():
     assert "{{" not in SOURCE
     params_in_env = {v.removeprefix("{{workflow.parameters.").removesuffix("}}")
                      for v in _env(BENCH).values() if v.startswith("{{workflow.parameters.")}
-    assert params_in_env == set(PARAMS) - {"image", "cpu", "memory", "scratch_size"}
+    assert params_in_env == set(PARAMS) - {"image", "cpu", "memory", "scratch_size",
+                                           "proxy_image"}
+    assert "{{" not in PROXY_SCRIPT       # idem pour le mandataire (ses valeurs : par l'env)
 
 
 def test_defaults_follow_the_bench():
@@ -111,6 +120,139 @@ def test_cleanup_targets_only_this_campaign():
     # les NetworkPolicies des essais partent avec leurs Jobs (ownerReferences) ; au cas ou, aussi
     assert "delete jobs,networkpolicies " in cmd and "secrets" not in cmd
     assert TEMPLATE["spec"]["onExit"] == "cleanup"
+    # politique du mandataire de CE workflow (son label), jamais celle d'un autre
+    policy = yaml.safe_load(PROXY_POLICY["resource"]["manifest"])
+    assert policy["metadata"]["labels"]["bench/workflow"] == "{{workflow.name}}"
+    assert '-l "bench/workflow=$WORKFLOW_NAME"' in cmd
+
+
+# ------------------------------------------------------------------ mandataire du modele
+
+
+def test_proxy_runs_before_the_bench_and_hands_it_its_address():
+    """Politique, puis mandataire (daemon : Argo attend qu'il soit pret, l'arrete apres le
+    banc), puis le banc, qui recoit son IP et le selecteur de ses pods."""
+    assert TEMPLATE["spec"]["entrypoint"] == "campaign"
+    steps = [[s["template"] for s in group] for group in CAMPAIGN["steps"]]
+    assert steps == [["model-proxy-policy"], ["model-proxy"], ["benchmark"]]
+    run = CAMPAIGN["steps"][2][0]
+    assert run["arguments"]["parameters"] == [{"name": "proxy_ip",
+                                               "value": "{{steps.model-proxy.ip}}"}]
+    assert PROXY["daemon"] is True and PROXY["container"]["readinessProbe"]["httpGet"] == {
+        "path": "/healthz", "port": 8080}
+    env = _env(BENCH)
+    url = env["BENCH_MODEL_PROXY_URL"].replace("{{inputs.parameters.proxy_ip}}", "10.233.1.5")
+    selector = env["BENCH_MODEL_PROXY_SELECTOR"].replace("{{workflow.name}}", "wf-1")
+    proxy = model_proxy(url, selector)          # ce que bench job en fera
+    assert (proxy["host"], proxy["port"]) == ("10.233.1.5", 8080)
+    # le selecteur designe bien le pod du mandataire : son label, plus celui qu'Argo pose
+    assert proxy["selector"] == {"bench/role": "model-proxy", "workflows.argoproj.io/workflow": "wf-1"}
+    assert PROXY["metadata"]["labels"]["bench/role"] == "model-proxy"
+
+
+def test_proxy_policy_admits_agent_pods_and_this_workflow_only():
+    policy = yaml.safe_load(PROXY_POLICY["resource"]["manifest"])
+    assert PROXY_POLICY["resource"]["action"] == "create"
+    assert PROXY_POLICY["resource"]["setOwnerReference"] is True
+    spec = policy["spec"]
+    assert spec["podSelector"]["matchLabels"] == {
+        "bench/role": "model-proxy", "workflows.argoproj.io/workflow": "{{workflow.name}}"}
+    (rule,) = spec["ingress"]
+    assert rule["ports"] == [{"protocol": "TCP", "port": 8080}]
+    peers = [peer["podSelector"]["matchLabels"] for peer in rule["from"]]
+    # labels que le sandbox pose sur les pods agent (le verifier n'a aucun reseau)
+    assert peers == [{LABEL_APP: APP_VALUE, LABEL_ROLE: ROLE_AGENT},
+                     {"workflows.argoproj.io/workflow": "{{workflow.name}}"}]
+    assert all("namespaceSelector" not in peer for peer in rule["from"])
+
+
+def test_proxy_reads_the_key_from_the_secret_and_runs_locked_down():
+    c = PROXY["container"]
+    assert "envFrom" not in c and PARAMS["proxy_image"]["value"].startswith(
+        "nginxinc/nginx-unprivileged:") and c["image"] == "{{workflow.parameters.proxy_image}}"
+    refs = {e["name"]: e["valueFrom"]["secretKeyRef"] for e in c["env"] if "valueFrom" in e}
+    assert {r["key"] for r in refs.values()} == {
+        "OPENCODE_ONYXIA_BASE_URL", "OPENCODE_ONYXIA_API_KEY",
+        "OPENCODE_CUSTOM_BASE_URL", "OPENCODE_CUSTOM_API_KEY"}
+    assert all(r["name"] == "{{workflow.parameters.secret_name}}" for r in refs.values())
+    sc = c["securityContext"]
+    assert sc["runAsNonRoot"] and sc["readOnlyRootFilesystem"] and not sc["allowPrivilegeEscalation"]
+    assert sc["capabilities"] == {"drop": ["ALL"]}
+
+
+FAKE_NGINX = '#!/bin/sh\necho "nginx $*" >> "$TRACE"\n'
+
+
+def _proxy(tmp_path, **env):
+    """Lance le vrai script du mandataire, nginx simule ; renvoie (code, sortie, config)."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    (bindir / "nginx").write_text(FAKE_NGINX)
+    (bindir / "nginx").chmod(0o755)
+    work = tmp_path / "tmp"
+    work.mkdir(exist_ok=True)
+    script = PROXY_SCRIPT.replace("/tmp/", f"{work}/")
+    r = subprocess.run(["sh", "-c", script], capture_output=True, text=True, check=False,
+                       env={"PATH": f"{bindir}:/usr/bin:/bin", "TRACE": str(tmp_path / "trace"),
+                            "MODEL": "", **env})
+    conf = work / "nginx.conf"
+    return r, conf.read_text() if conf.exists() else ""
+
+
+def test_proxy_relays_two_paths_with_the_real_key(tmp_path):
+    r, conf = _proxy(tmp_path, ONYXIA_URL="https://llm.example.org/api/",
+                     ONYXIA_KEY="sk-real_key.0123+/=")
+    assert r.returncode == 0, r.stderr
+    assert "sk-real_key" not in r.stdout + r.stderr           # la cle n'est jamais affichee
+    assert "proxy_pass https://llm.example.org/api/models;" in conf
+    assert "proxy_pass https://llm.example.org/api/chat/completions;" in conf
+    assert 'proxy_set_header Authorization "Bearer sk-real_key.0123+/=";' in conf
+    assert "proxy_set_header Host llm.example.org;" in conf          # amont fixe
+    assert "proxy_ssl_verify on;" in conf and "proxy_ssl_name llm.example.org;" in conf
+    for header in ("X-API-Key", "Cookie"):
+        assert f'proxy_set_header {header} "";' in conf
+    assert "location = /v1/models { limit_except GET" in conf
+    assert "location = /v1/chat/completions { limit_except POST" in conf
+    assert "location / { return 404; }" in conf                 # tout le reste : rien relaye
+    assert conf.count("proxy_pass") == 2
+    assert "$time_iso8601 $remote_addr" in conf                 # variables nginx intactes
+    trace = (tmp_path / "trace").read_text().splitlines()
+    assert trace[0].startswith("nginx -t -q -c") and trace[1].endswith("-g daemon off;")
+
+
+def test_proxy_picks_the_custom_provider_and_keeps_a_port(tmp_path):
+    r, conf = _proxy(tmp_path, MODEL="custom/m", CUSTOM_URL="http://10.0.0.7:8000/v1",
+                     CUSTOM_KEY="k", ONYXIA_URL="https://llm.example.org/api", ONYXIA_KEY="o")
+    assert r.returncode == 0, r.stderr
+    assert "proxy_pass http://10.0.0.7:8000/v1/models;" in conf
+    assert "proxy_set_header Host 10.0.0.7:8000;" in conf and '"Bearer k"' in conf
+
+
+def test_proxy_without_gateway_answers_503(tmp_path):
+    """Agent claude, ou Secret sans URL/cle opencode : le mandataire demarre (l'etape suivante
+    ne bloque pas) mais ne relaie rien ; le pre-controle d'opencode voit le 503."""
+    r, conf = _proxy(tmp_path, MODEL="claude-opus-5-5")
+    assert r.returncode == 0, r.stderr
+    assert "proxy_pass" not in conf and conf.count("return 503") == 2
+
+
+@pytest.mark.parametrize("env", [
+    {"ONYXIA_URL": "ftp://llm.example.org/api", "ONYXIA_KEY": "k"},
+    {"ONYXIA_URL": "https://llm.example.org;evil/api", "ONYXIA_KEY": "k"},
+    {"ONYXIA_URL": "https://llm.example.org/a pi", "ONYXIA_KEY": "k"},
+    {"ONYXIA_URL": "https://llm.example.org/api", "ONYXIA_KEY": 'k";\n return 200 "x'},
+    {"ONYXIA_URL": "https://llm.example.org/api", "ONYXIA_KEY": "k$host"},
+])
+def test_proxy_refuses_values_that_would_break_its_config(tmp_path, env):
+    r, _ = _proxy(tmp_path, **env)
+    assert r.returncode == 1 and "mandataire :" in r.stderr
+    assert not (tmp_path / "trace").exists()                    # nginx jamais lance
+
+
+def test_bench_script_refuses_to_run_without_the_proxy(run_script):
+    r, trace, _ = run_script(BENCH_MODEL_PROXY_URL="http://:8080/v1")
+    assert r.returncode == 1 and "mandataire du modele" in r.stderr and trace == ""
+    assert PROXY_DUMMY_KEY not in TEMPLATE_TEXT                 # la cle bidon vient du banc
 
 
 # ------------------------------------------------------------------ garde-fous du script
@@ -125,6 +267,8 @@ BASE_ENV = {
     "REPO_URL": "https://github.com/micedre/onyxia-agent-bench", "REPO_REF": "main",
     "SECRET_NAME": "onyxia-agent-bench", "WORKFLOW_NAME": "onyxia-agent-bench-abcde",
     "NAMESPACE": "ns", "MLFLOW_TRACKING_URI": "http://mlflow.example",
+    "BENCH_MODEL_PROXY_URL": "http://10.233.1.5:8080/v1",
+    "BENCH_MODEL_PROXY_SELECTOR": "bench/role=model-proxy,workflows.argoproj.io/workflow=wf-1",
 }
 
 

@@ -410,6 +410,38 @@ def test_network_policy_by_mode(tmp_path, network):
         unknown._k8s_network_policy()
 
 
+PROXY = {"model_proxy_host": "10.233.1.5", "model_proxy_port": 8080,
+         "model_proxy_selector": {"bench/role": "model-proxy",
+                                  "workflows.argoproj.io/workflow": "wf-1"}}
+
+
+def test_model_proxy_becomes_a_pod_selector(tmp_path, network):
+    """Avec le mandataire, le pod agent n'a que le DNS et les pods du mandataire, sur son port :
+    aucun ipBlock, donc plus les IP de l'ingress (passerelle, Keycloak...). Le verifier reste
+    sans reseau ; le nom du mandataire n'est jamais resolu."""
+    agent = _env(tmp_path, role="agent", network_policy=_policy("allowlist", ["10.233.1.5"]),
+                 **PROXY)
+    dns, proxy = agent._k8s_network_policy()["spec"]["egress"]
+    assert {p["port"] for p in dns["ports"]} == {53}
+    assert proxy == {"to": [{"podSelector": {"matchLabels": PROXY["model_proxy_selector"]}}],
+                     "ports": [{"protocol": "TCP", "port": 8080}]}
+    assert "ipBlock" not in str(proxy)
+    named = _env(tmp_path, role="agent", network_policy=_policy("allowlist", ["proxy.ns.svc"]),
+                 **{**PROXY, "model_proxy_host": "proxy.ns.svc"})
+    assert len(named._k8s_network_policy()["spec"]["egress"]) == 2    # pas de resolution
+    # un autre hote autorise reste un ipBlock, a cote du mandataire
+    both = _env(tmp_path, role="agent",
+                network_policy=_policy("allowlist", ["10.233.1.5", "198.51.100.7"]), **PROXY)
+    egress = both._k8s_network_policy()["spec"]["egress"]
+    assert egress[1] == {"to": [{"ipBlock": {"cidr": "198.51.100.7/32"}}]} and "podSelector" in str(egress[2])
+    verifier = _env(tmp_path, role="verifier", network_policy=_policy("no-network"), **PROXY)
+    assert verifier._k8s_network_policy()["spec"]["egress"] == []
+    no_labels = _env(tmp_path, role="agent", network_policy=_policy("allowlist", ["10.233.1.5"]),
+                     model_proxy_host="10.233.1.5")
+    with pytest.raises(ValueError, match="selector"):
+        no_labels._k8s_network_policy()
+
+
 def _started_env(tmp_path, monkeypatch, *, policy, probe="FERME 10.0.0.1:443",
                  fail_on=None):
     """Sandbox dont kubectl, l'attente du pod et les exec sont simules ; renvoie (env, journal)."""

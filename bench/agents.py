@@ -173,6 +173,10 @@ def failure_for(rc: int, t: Transcript, cause: Exception | None = None) -> Excep
 
 
 # ---------------------------------------------------------------------------------------------
+# Cle remise a opencode derriere le mandataire du modele (bench.jobgen) : le mandataire efface
+# tout en-tete d'authentification entrant et ajoute la vraie cle, que l'agent ne voit jamais.
+PROXY_DUMMY_KEY = "bench-mandataire-sans-cle"
+
 # Pre-controle (check_model_credentials) : un appel minuscule, avant le premier essai.
 @dataclass
 class ModelCheck:
@@ -331,7 +335,10 @@ def check_opencode(model: str, env: Mapping[str, str], *, configs_dir: Path = CO
         if e.code == 404:
             return ModelCheck(True, f"{base_url}/models absent (HTTP 404) : liste des modeles "
                               "non verifiable, pre-controle ignore", skipped=True)
-        hint = " : cle refusee" if e.code in (401, 403) else ""
+        hint = ""
+        if e.code in (401, 403):
+            hint = (" : cle du Secret refusee par la passerelle (via le mandataire)"
+                    if api_key == PROXY_DUMMY_KEY else " : cle refusee")
         return ModelCheck(False, f"{base_url}/models -> HTTP {e.code}{hint}")
     except (urllib.error.URLError, TimeoutError, OSError) as e:
         return ModelCheck(False, f"{base_url} injoignable : {_one_line(str(e), 200)}")

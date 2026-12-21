@@ -6,12 +6,30 @@ suite de tâches, les configs, les seeds…** à la soumission ; les résultats 
 
 | Fichier | Rôle |
 |---|---|
-| `harbor-workflowtemplate.yaml` | le workflow (paramètres, vérifications, job(s) Harbor, ingestion, bilan, nettoyage) |
+| `harbor-workflowtemplate.yaml` | le workflow (mandataire du modèle, paramètres, vérifications, job(s) Harbor, ingestion, bilan, nettoyage) |
 | `rbac.yaml` | Role + RoleBinding : droits de l'orchestrateur, ajoutés au ServiceAccount `argo-workflows` |
 
 ## Ce que fait le workflow
 
-Le pod orchestrateur :
+Le workflow commence par le **mandataire du modèle** (étapes `proxy-policy` puis `model-proxy`) :
+
+- `proxy-policy` crée la NetworkPolicy du mandataire (rattachée au Workflow). Elle admet sur 8080
+  les seuls pods agent du banc et les pods de ce workflow.
+- `model-proxy` est un pod nginx (`proxy_image`, daemon Argo, arrêté après le banc). Il lit
+  l'URL et la clé de la passerelle dans le Secret (`secretKeyRef`). Il ne relaie que
+  `GET /v1/models` et `POST /v1/chat/completions` vers elle, avec la vraie clé, et rend 404
+  partout ailleurs. Fournisseur `custom` si `model` commence par `custom/`, sinon `onyxia`. Sans
+  URL ou sans clé dans le Secret (run `claude`), il rend 503 sur l'API.
+
+Pourquoi : la passerelle partage ses IP avec tout l'ingress de la plateforme (Keycloak, API
+Onyxia, MLflow…). Une NetworkPolicy par IP ouvrait donc tout cela aux agents, et un agent y a tenté
+connexions et inscriptions. Derrière le mandataire, le pod agent ne joint que lui, avec une clé
+bidon (voir « Mandataire du modèle » dans le README). Aucun droit de plus pour le ServiceAccount :
+Argo crée le pod, le kubelet résout le Secret, et la NetworkPolicy relève du droit
+`networkpolicies` déjà accordé.
+
+Puis le pod orchestrateur, qui reçoit l'adresse du mandataire (`BENCH_MODEL_PROXY_URL`,
+`BENCH_MODEL_PROXY_SELECTOR`) :
 
 1. vérifie les paramètres et, si `mlflow=true`, que `MLFLOW_TRACKING_URI` est dans le Secret, avant
    tout calcul ;
@@ -30,10 +48,11 @@ Le pod orchestrateur :
    dossier du job, car le pod est éphémère.
 
 Chaque essai = un pod **agent** puis un pod **verifier** qui note le workspace collecté, jamais les
-deux en même temps. Chaque pod a sa NetworkPolicy : DNS et hôte du modèle pour l'agent, rien pour
-le verifier (voir « Le sandbox onyxia-k8s » dans le README, écart accepté compris). Le nettoyage de
-fin de workflow (`onExit`, même après un arrêt) supprime les Jobs et NetworkPolicies de la campagne
-entière (label `bench/campaign`), jamais ceux d'une autre.
+deux en même temps. Chaque pod a sa NetworkPolicy : DNS et pods du mandataire (opencode) ou hôte
+du modèle (claude) pour l'agent, rien pour le verifier (voir « Le sandbox onyxia-k8s » dans le
+README). Le nettoyage de fin de workflow (`onExit`, même après un arrêt) supprime les Jobs et
+NetworkPolicies de la campagne entière (label `bench/campaign`), jamais ceux d'une autre, et la
+politique du mandataire de ce workflow (label `bench/workflow`).
 
 ## Prérequis
 
@@ -98,14 +117,20 @@ shred -u /tmp/bench-secret.env 2>/dev/null || rm -f /tmp/bench-secret.env
 
 Ne mettre que les clés utiles : un run `claude` n'a pas besoin des clés OpenCode, et inversement.
 
-**Ce que voit chaque pod.** L'orchestrateur voit tout le Secret. Les clés de **son** agent en
-partent seules, par Harbor (`agents[].env` du job, gabarits `${NOM}`). Harbor les ajoute à
-l'environnement de chaque commande de l'agent, que le sandbox envoie par stdin à `kubectl exec`.
-Elles ne figurent dans aucun objet Kubernetes (ni Secret, ni manifeste), ni en ligne de commande. Le
-pod verifier ne les reçoit jamais, et aucun pod d'essai n'a les identifiants de MLflow ou de S3. Un agent qui affiche
-son environnement écrit sa clé dans ses sorties : Harbor la remplace par `[REDACTED]` dans tous les
-fichiers de l'essai, à la fin de chacun, donc avant l'ingestion et l'envoi à MLflow. Une clé
-absente de l'environnement arrête `harbor run` avant le premier pod.
+**Ce que voit chaque pod.** L'orchestrateur voit tout le Secret. Le mandataire n'en lit que
+l'URL et la clé de la passerelle.
+
+- **opencode** : l'agent ne reçoit **aucune** clé. Il a l'URL du mandataire et une clé bidon,
+  et c'est le mandataire qui ajoute la vraie clé.
+- **claude** : le jeton part seul de l'orchestrateur, par Harbor (`agents[].env` du job, gabarit
+  `${NOM}`). Harbor l'ajoute à l'environnement de chaque commande de l'agent, que le sandbox envoie
+  par stdin à `kubectl exec`. Il ne figure dans aucun objet Kubernetes (ni Secret, ni manifeste),
+  ni en ligne de commande. Un agent qui affiche son environnement l'écrit dans ses sorties : Harbor
+  le remplace par `[REDACTED]` dans tous les fichiers de l'essai, à la fin de chacun, donc avant
+  l'ingestion et l'envoi à MLflow. Un jeton absent de l'environnement arrête `harbor run` avant le
+  premier pod.
+
+Le pod verifier ne reçoit rien, et aucun pod d'essai n'a les identifiants de MLflow ou de S3.
 
 ## Lancer une campagne
 
@@ -140,6 +165,7 @@ l'argent** : confirmer avant de soumettre.
 | `repo_url`, `repo_ref` | ce dépôt, `feat/harbor-rewrite` | banc à lancer : **épingler un sha** pour un run dont on cite les chiffres ; `repo_ref` passe à `main` à la fusion |
 | `image` | image GHCR du banc | image de l'orchestrateur (git, kubectl, uv) |
 | `secret_name` | `onyxia-agent-bench` | Secret des identifiants |
+| `proxy_image` | `nginxinc/nginx-unprivileged:1.30.6-alpine` | image du mandataire du modèle (nginx non root, port 8080) ; un miroir si Docker Hub est filtré |
 | `cpu`, `memory`, `scratch_size` | `1`, `2Gi`, `20Gi` | ressources de l'orchestrateur ; disque du dossier du job (appliqués par `podSpecPatch` : Argo refuse un paramètre dans une quantité) |
 
 Les pods d'essai sont *Burstable* : le plafond ne réserve rien sur le nœud tant que la requête est
@@ -157,6 +183,9 @@ d'Argo) se change dans `rbac.yaml` et `harbor-workflowtemplate.yaml`.
   dossier du job), et un run enfant par essai (statut, scores par axe, tokens, coût, durées).
 - **Logs** du workflow : le `report.md` complet de chaque job est affiché en fin de run
   (`kubectl logs <nom-du-workflow> -c main`, ou l'interface Argo).
+- **Journal du mandataire** (étape `model-proxy`, interface Argo ou `kubectl logs <pod> -c main`) :
+  une ligne par requête (méthode, chemin, statut, durée), sans en-têtes. Les 404 sont des chemins
+  hors de l'API du modèle (un agent qui sonde), les 403 une autre méthode.
 - **Paramètre de sortie** `result` (visible par `argo get`) : essais valides et delta apparié C4−C0
   par job, ou la raison d'un échec.
 - Le workflow **échoue** si un job n'a aucun essai valide, si le pré-contrôle refuse l'agent ou le
@@ -174,7 +203,9 @@ réglée.
 ## Arrêt et nettoyage
 
 `argo stop <workflow>` / `kubectl delete workflow <nom>` : l'étape `onExit` supprime les Jobs d'essai
-et les NetworkPolicies de la campagne (`-l app=onyxia-agent-bench,bench/campaign=<campagne>`). Les
+et les NetworkPolicies de la campagne (`-l app=onyxia-agent-bench,bench/campaign=<campagne>`), plus
+celle du mandataire (`-l bench/workflow=<workflow>`, rattachée au Workflow de toute façon). Argo
+arrête le pod du mandataire avec les étapes du banc. Les
 Jobs ont de toute façon `activeDeadlineSeconds` et `ttlSecondsAfterFinished`, et chaque
 NetworkPolicy, rattachée à son Job, part avec lui. Les workflows terminés sont supprimés au bout
 de 7 jours (les résultats sont dans MLflow) ; le workflow entier est plafonné à 48 h

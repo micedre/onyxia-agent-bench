@@ -11,10 +11,19 @@
 # Chaque essai = un pod agent puis un pod verifier, crees par le sandbox onyxia-k8s ; ni l'un ni
 # l'autre n'a de Secret.
 #
+# Mandataire du modele (etapes `proxy-policy` et `model-proxy`, avant le banc) : un pod nginx
+# (daemon Argo, vit le temps de la campagne) qui detient la cle de la passerelle et ne relaie que
+# GET /v1/models et POST /v1/chat/completions vers elle. La passerelle partage ses IP avec tout
+# l'ingress de la plateforme (Keycloak, API Onyxia, MLflow...) : le pod agent ne sort donc plus
+# vers ces IP, mais vers les seuls pods du mandataire (NetworkPolicy a selecteur, sandbox_k8s), et
+# n'a qu'une cle bidon (bench job : BENCH_MODEL_PROXY_URL / _SELECTOR). Aucun droit de plus pour
+# le SA : Argo cree le pod, le kubelet resout le Secret.
+#
 # Les parametres arrivent au script par l'environnement (jamais interpoles dans le shell), et le
-# Secret du namespace (`secret_name`, cf. argo/README.md) n'est lu que par CE pod. Les seules cles
-# de l'agent en partent (`agents[].env` du job) : Harbor les ajoute a l'env des exec de l'agent,
-# envoye par stdin a `kubectl exec` - jamais au pod verifier, jamais dans un objet Kubernetes.
+# Secret du namespace (`secret_name`, cf. argo/README.md) n'est lu que par l'orchestrateur et le
+# mandataire. Claude : ses cles partent de l'orchestrateur (`agents[].env` du job), Harbor les
+# ajoute a l'env des exec de l'agent, envoye par stdin a `kubectl exec` - jamais au pod
+# verifier, jamais dans un objet Kubernetes.
 apiVersion: argoproj.io/v1alpha1
 kind: WorkflowTemplate
 metadata:
@@ -22,7 +31,7 @@ metadata:
   labels:
     app: onyxia-agent-bench-workflow
 spec:
-  entrypoint: benchmark
+  entrypoint: campaign
   onExit: cleanup
   serviceAccountName: argo-workflows
   activeDeadlineSeconds: 172800
@@ -88,6 +97,9 @@ spec:
         description: "Image de l'orchestrateur (git, kubectl, uv). Celle des essais est dans chaque task.toml."
       - name: secret_name
         value: onyxia-agent-bench
+      - name: proxy_image
+        value: "nginxinc/nginx-unprivileged:1.30.6-alpine"
+        description: "Image du mandataire du modele (nginx non root, port 8080). A remplacer par un miroir si Docker Hub est filtre."
       - name: cpu
         value: "1"
       - name: memory
@@ -97,7 +109,181 @@ spec:
         description: "Disque du pod orchestrateur : dossier du job (artefacts de chaque essai)."
 
   templates:
+    # Mandataire d'abord (sa politique, puis lui), le banc ensuite ; Argo arrete le mandataire a
+    # la fin de ces etapes.
+    - name: campaign
+      steps:
+        - - name: proxy-policy
+            template: model-proxy-policy
+        - - name: model-proxy
+            template: model-proxy
+        - - name: run
+            template: benchmark
+            arguments:
+              parameters:
+                - { name: proxy_ip, value: "{{steps.model-proxy.ip}}" }
+
+    # Entree du mandataire : depuis les pods agent du banc et les pods de CE workflow (pre-controle
+    # de l'orchestrateur), sur 8080 seulement. Sortie libre : le mandataire ne joint que l'amont
+    # ecrit dans sa config. Rattachee au Workflow (ownerReference) et supprimee par `cleanup`.
+    - name: model-proxy-policy
+      resource:
+        action: create
+        setOwnerReference: true
+        manifest: |
+          apiVersion: networking.k8s.io/v1
+          kind: NetworkPolicy
+          metadata:
+            name: "bench-model-proxy-{{workflow.name}}"
+            labels:
+              app: onyxia-agent-bench-workflow
+              bench/workflow: "{{workflow.name}}"
+          spec:
+            podSelector:
+              matchLabels:
+                bench/role: model-proxy
+                workflows.argoproj.io/workflow: "{{workflow.name}}"
+            policyTypes: [Ingress]
+            ingress:
+              - from:
+                  - podSelector:
+                      matchLabels:
+                        app: onyxia-agent-bench
+                        bench/role: agent
+                  - podSelector:
+                      matchLabels:
+                        workflows.argoproj.io/workflow: "{{workflow.name}}"
+                ports:
+                  - { protocol: TCP, port: 8080 }
+
+    # Le mandataire. La cle et l'URL de la passerelle viennent du Secret (secretKeyRef, resolu par
+    # le kubelet) ; fournisseur `custom` si le modele commence par custom/, sinon `onyxia`. Sans
+    # URL ou sans cle (agent claude, Secret incomplet), il repond 503 : le pre-controle d'opencode
+    # echoue alors avec ce code. Amont fixe (Host, SNI, certificat verifie) : un en-tete Host de
+    # l'agent ne change pas la destination. En-tetes d'authentification entrants effaces.
+    - name: model-proxy
+      daemon: true
+      metadata:
+        labels:
+          app: onyxia-agent-bench-workflow
+          bench/role: model-proxy
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi
+      container:
+        image: "{{workflow.parameters.proxy_image}}"
+        imagePullPolicy: IfNotPresent
+        command: [sh, -c]
+        args:
+          - |
+            set -eu
+            die() { echo "mandataire : $*" >&2; exit 1; }
+            case "$MODEL" in
+              custom/*) url="${CUSTOM_URL:-}"; key="${CUSTOM_KEY:-}"; provider=custom ;;
+              *)        url="${ONYXIA_URL:-}"; key="${ONYXIA_KEY:-}"; provider=onyxia ;;
+            esac
+            conf=/tmp/nginx.conf
+            if [ -n "$url" ] && [ -n "$key" ]; then
+              scheme="${url%%://*}"
+              rest="${url#*://}"
+              hostport="${rest%%/*}"
+              path=""
+              [ "$rest" = "$hostport" ] || path="/${rest#*/}"
+              path="${path%/}"
+              host="${hostport%%:*}"
+              # valeurs du Secret ecrites dans la config nginx : rien qui puisse la casser
+              case "$scheme" in http|https) ;; *) die "URL de $provider : http(s) attendu" ;; esac
+              printf '%s' "$hostport" | grep -Eq '^[A-Za-z0-9.-]+(:[0-9]+)?$' || die "hote de $provider invalide"
+              printf '%s' "$path" | grep -Eq '^[A-Za-z0-9._~/-]*$' || die "chemin de $provider invalide"
+              printf '%s' "$key" | grep -Eq '^[A-Za-z0-9._~+/=-]+$' || die "cle de $provider : caracteres inattendus"
+              upstream="$scheme://$hostport$path"
+              models="limit_except GET { deny all; } proxy_pass $upstream/models;"
+              chat="limit_except POST { deny all; } proxy_pass $upstream/chat/completions;"
+              echo "mandataire : $provider -> $scheme://$hostport$path (models, chat/completions)"
+            else
+              host=unconfigured; hostport=unconfigured
+              models='return 503 "mandataire sans passerelle (URL ou cle absente du Secret)\n";'
+              chat="$models"
+              echo "mandataire : aucune passerelle $provider dans le Secret, 503 sur l'API"
+            fi
+            cat > "$conf" <<EOF
+            worker_processes 1;
+            pid /tmp/nginx.pid;
+            error_log /dev/stderr warn;
+            events { worker_connections 1024; }
+            http {
+              client_body_temp_path /tmp/client_temp;
+              proxy_temp_path /tmp/proxy_temp;
+              fastcgi_temp_path /tmp/fastcgi_temp;
+              uwsgi_temp_path /tmp/uwsgi_temp;
+              scgi_temp_path /tmp/scgi_temp;
+              log_format bench '\$time_iso8601 \$remote_addr "\$request_method \$uri" \$status \$body_bytes_sent \$request_time';
+              access_log /dev/stdout bench;
+              server_tokens off;
+              client_max_body_size 32m;
+              proxy_http_version 1.1;
+              proxy_buffering off;
+              proxy_request_buffering off;
+              proxy_connect_timeout 15s;
+              proxy_send_timeout 900s;
+              proxy_read_timeout 900s;
+              proxy_ssl_server_name on;
+              proxy_ssl_name $host;
+              proxy_ssl_verify on;
+              proxy_ssl_verify_depth 4;
+              proxy_ssl_trusted_certificate /etc/ssl/certs/ca-certificates.crt;
+              proxy_set_header Host $hostport;
+              proxy_set_header Authorization "Bearer $key";
+              proxy_set_header X-API-Key "";
+              proxy_set_header Cookie "";
+              proxy_set_header X-Forwarded-For "";
+              proxy_set_header X-Real-IP "";
+              proxy_set_header Connection "";
+              server {
+                listen 8080;
+                location = /healthz { access_log off; return 200 "ok\n"; }
+                location = /v1/models { $models }
+                location = /v1/chat/completions { $chat }
+                location / { return 404; }
+              }
+            }
+            EOF
+            nginx -t -q -c "$conf" || die "config nginx refusee"
+            exec nginx -c "$conf" -g "daemon off;"
+        env:
+          - { name: MODEL, value: "{{workflow.parameters.model}}" }
+          - name: ONYXIA_URL
+            valueFrom: { secretKeyRef: { name: "{{workflow.parameters.secret_name}}", key: OPENCODE_ONYXIA_BASE_URL, optional: true } }
+          - name: ONYXIA_KEY
+            valueFrom: { secretKeyRef: { name: "{{workflow.parameters.secret_name}}", key: OPENCODE_ONYXIA_API_KEY, optional: true } }
+          - name: CUSTOM_URL
+            valueFrom: { secretKeyRef: { name: "{{workflow.parameters.secret_name}}", key: OPENCODE_CUSTOM_BASE_URL, optional: true } }
+          - name: CUSTOM_KEY
+            valueFrom: { secretKeyRef: { name: "{{workflow.parameters.secret_name}}", key: OPENCODE_CUSTOM_API_KEY, optional: true } }
+        ports:
+          - { name: http, containerPort: 8080, protocol: TCP }
+        readinessProbe:
+          httpGet: { path: /healthz, port: 8080 }
+          periodSeconds: 2
+          failureThreshold: 3
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 101
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities: { drop: [ALL] }
+          seccompProfile: { type: RuntimeDefault }
+        volumeMounts:
+          - { name: tmp, mountPath: /tmp }
+        resources:
+          requests: { cpu: 50m, memory: 64Mi }
+          limits: { memory: 256Mi }
+
     - name: benchmark
+      inputs:
+        parameters:
+          - name: proxy_ip
       volumes:
         - name: scratch
           emptyDir:
@@ -155,6 +341,9 @@ spec:
           - { name: WORKFLOW_NAME, value: "{{workflow.name}}" }
           - { name: NAMESPACE, value: "{{workflow.namespace}}" }
           - { name: HARBOR_TELEMETRY, value: "off" }
+          # mandataire du modele (etape model-proxy) : bench job en fait la seule sortie de l'agent
+          - { name: BENCH_MODEL_PROXY_URL, value: "http://{{inputs.parameters.proxy_ip}}:8080/v1" }
+          - { name: BENCH_MODEL_PROXY_SELECTOR, value: "bench/role=model-proxy,workflows.argoproj.io/workflow={{workflow.name}}" }
         source: |
           set -euo pipefail
           die() { echo "ERREUR : $*" >&2; exit 1; }
@@ -186,6 +375,8 @@ spec:
           if [ "$AGENT" = claude ] && [[ "$MODEL" == */* ]]; then
             die "model '$MODEL' a la forme provider/model d'opencode mais agent=claude"
           fi
+          [[ "$BENCH_MODEL_PROXY_URL" =~ ^http://[0-9.]+:8080/v1$ ]] \
+            || die "mandataire du modele sans IP ('$BENCH_MODEL_PROXY_URL') : etape model-proxy ?"
 
           # ---------------------------------------------------------------- 2. MLflow (avant tout calcul)
           if [ "$MLFLOW" = true ]; then
@@ -277,7 +468,8 @@ spec:
           exit "$rc"
 
     # Nettoyage, meme si le workflow est arrete : Jobs (agent, verifier) de TOUTE la campagne
-    # (label bench/campaign), jamais ceux d'une autre campagne.
+    # (label bench/campaign), jamais ceux d'une autre campagne ; politique du mandataire de CE
+    # workflow (le pod du mandataire, daemon, est arrete par Argo).
     - name: cleanup
       container:
         image: "{{workflow.parameters.image}}"
@@ -292,6 +484,8 @@ spec:
               kubectl delete jobs,networkpolicies -n "$NAMESPACE" -l "app=onyxia-agent-bench,bench/campaign=$label" \
                 --ignore-not-found --wait=false || echo "(nettoyage impossible : voir argo/rbac.yaml)"
             fi
+            kubectl delete networkpolicies -n "$NAMESPACE" -l "bench/workflow=$WORKFLOW_NAME" \
+              --ignore-not-found --wait=false || echo "(politique du mandataire : nettoyage impossible)"
         env:
           - { name: RUN_NAME, value: "{{workflow.parameters.run_name}}" }
           - { name: WORKFLOW_NAME, value: "{{workflow.name}}" }
