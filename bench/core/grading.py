@@ -20,6 +20,11 @@ Principes :
   « projet hors ligne »). Sans cela, uv attendait PyPI jusqu'a expiration et t18 perdait
   tests_pass et script_reexecutes pour les agents qui avaient fait un vrai projet (5 essais
   sur 50 en re-notant le run 2.6.1).
+  De meme pour R : un projet renv n'est pas active a la notation (`RENV_AUTOLOADER_OFF`). Sa
+  bibliotheque (`renv/library`) pointe dans le cache renv du pod agent, jamais rapatrie, et
+  les paquets en ligne ne sont pas joignables ; R tourne avec la bibliotheque de l'image
+  (note « projet renv »). Sans cela, les tests testthat d'un agent qui a bien fait
+  `renv::init()` echoueraient faute de testthat.
 """
 from __future__ import annotations
 
@@ -325,9 +330,19 @@ def _uv() -> str | None:
     return shutil.which("uv")
 
 
+# Variable que lit renv/activate.R (renv 1.2.4 de l'image) : FALSE = le .Rprofile du projet
+# n'active pas sa bibliotheque.
+RENV_AUTOLOADER_OFF = {"RENV_CONFIG_AUTOLOADER_ENABLED": "FALSE"}
+
+
+def _renv_project(workspace: Path) -> bool:
+    return (workspace / "renv.lock").is_file() or (workspace / "renv" / "activate.R").is_file()
+
+
 def _project_env(workspace: Path, env_extra: dict | None = None) -> dict:
     workspace = workspace.resolve()
     env = os.environ.copy()
+    env.update(RENV_AUTOLOADER_OFF)  # R (tests, rendus knitr) : bibliotheque de l'image
     # l'env du projet est cree A COTE du workspace (pas dedans : le workspace est note tel
     # quel), et jamais celui rapatrie du pod (interpreteur/chemins absolus du conteneur).
     env["UV_PROJECT_ENVIRONMENT"] = str(workspace.parent / ".grade_venv")
@@ -501,11 +516,13 @@ def r_tests_pass(workspace: Path, *, name: str = "tests_r_pass", timeout: int = 
         return skipped(name, "Rscript absent du sandbox de notation")
     try:
         r = subprocess.run(["Rscript", "-e", 'testthat::test_dir("tests/testthat", stop_on_failure=TRUE)'],
-                           cwd=workspace, capture_output=True, text=True, timeout=timeout)
+                           cwd=workspace, capture_output=True, text=True, timeout=timeout,
+                           env=_project_env(workspace), check=False)
     except (subprocess.TimeoutExpired, OSError) as e:
         return Check(name, False, 0.0, axis="functional", detail=f"Rscript erreur: {e}")
     ok = r.returncode == 0
-    return Check(name, ok, 1.0 if ok else 0.0, axis="functional", detail=_tail(r))
+    note = "[projet renv : bibliotheque de l'image] " if _renv_project(workspace) else ""
+    return Check(name, ok, 1.0 if ok else 0.0, axis="functional", detail=note + _tail(r))
 
 
 def best_effort_render(cmd: list[str], workspace: Path, *, name: str = "renders",

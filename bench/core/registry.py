@@ -63,6 +63,7 @@ def load_task(task_dir: Path) -> TaskSpec:
         budget_s=int(meta["budget_s"]) if meta.get("budget_s") else None,
         model=meta.get("model") or None,
         suite=str(meta.get("suite") or "model"),
+        allowed_hosts=list((cfg.get("environment") or {}).get("allowed_hosts") or []),
     )
 
 

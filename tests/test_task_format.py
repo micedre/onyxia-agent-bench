@@ -184,3 +184,19 @@ def test_sync_reports_then_fixes_drift(tasks_dir):
     _check_minimal_task(dest)                     # lignes reseau remises a leur place
     assert test_sh.read_bytes() == (tasks_dir / "test.sh").read_bytes()
     assert os.access(test_sh, os.X_OK)
+
+
+def test_sync_refuses_hosts_the_proxy_does_not_relay(tasks_dir):
+    """Une tache n'ouvre que les index relayes par le mandataire du modele : tout autre nom
+    finirait en filtrage par IP. Signale, jamais corrige seul (choix de l'auteur)."""
+    dest = new(tasks_dir, "t99_exemple")
+    toml = dest / "task.toml"
+    text = toml.read_text().replace('network_mode = "allowlist"\n',
+                                    'network_mode = "allowlist"\nallowed_hosts = ["pypi.org"]\n', 1)
+    toml.write_text(text)
+    assert sync(tasks_dir, check=True) == []
+    toml.write_text(text.replace('["pypi.org"]', '["pypi.org", "github.com"]'))
+    (issue,) = sync(tasks_dir, check=True)
+    assert "github.com" in issue and "pypi.org" not in issue
+    sync(tasks_dir)
+    assert "github.com" in toml.read_text()

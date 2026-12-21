@@ -1,5 +1,7 @@
 """Tests des helpers de notation sur des workspaces 'golden' (bon / mauvais)."""
 
+import os
+
 from bench.core import grading as g
 from bench.core.schema import Event, Transcript
 
@@ -197,3 +199,34 @@ def test_pick_entry_script_skips_dunder_init(make_ws):
                   "src/pkg/__init__.py": "def main():\n    pass\n"})
     scripts = g.deliverable_files(ws, ["*.py"])
     assert g._pick_entry_script(ws, scripts).name == "analyse.py"
+
+
+# Rscript simule : comme renv/activate.R, il active la bibliotheque du projet (ici rompue :
+# liens vers le cache renv du pod agent) sauf si RENV_CONFIG_AUTOLOADER_ENABLED=FALSE.
+FAKE_RSCRIPT = """#!/bin/sh
+if [ -f .Rprofile ] && [ "$RENV_CONFIG_AUTOLOADER_ENABLED" != "FALSE" ]; then
+  echo "Error in library(testthat) : there is no package called 'testthat'" >&2; exit 1
+fi
+echo "[ FAIL 0 | PASS 1 ]"
+"""
+
+
+def test_r_tests_of_a_renv_project_run_on_the_image_library(make_ws, tmp_path, monkeypatch):
+    """Projet renv (`renv::init()` dans le pod agent, via le relais du mandataire) : sa
+    bibliotheque n'est pas rapatriee et le verifier n'a aucun reseau. Les tests tournent avec
+    la bibliotheque de l'image, et la note le dit."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    (bindir / "Rscript").write_text(FAKE_RSCRIPT)
+    (bindir / "Rscript").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}:{os.environ['PATH']}")
+    monkeypatch.delenv("RENV_CONFIG_AUTOLOADER_ENABLED", raising=False)
+    ws = make_ws({".Rprofile": 'source("renv/activate.R")\n', "renv/activate.R": "# renv\n",
+                  "renv.lock": '{"R": {"Version": "4.6.1"}, "Packages": {}}\n',
+                  "tests/testthat/test-a.R": 'test_that("a", expect_equal(1, 1))\n'})
+    c = g.r_tests_pass(ws)
+    assert c.passed and c.detail.startswith("[projet renv : bibliotheque de l'image]"), c.detail
+    plain = make_ws({"tests/testthat/test-a.R": 'test_that("a", expect_equal(1, 1))\n'})
+    assert g.r_tests_pass(plain).detail.startswith("[ FAIL 0")   # sans renv : pas de note
+    # les rendus (quarto + knitr) heritent de la meme variable
+    assert g._project_env(ws)["RENV_CONFIG_AUTOLOADER_ENABLED"] == "FALSE"

@@ -31,6 +31,10 @@ ce qu'il ne faut pas oublier a la main :
   L'agent recoit alors l'URL du mandataire et une cle bidon (valeurs litterales, plus de
   gabarit), sa politique ne s'ouvre qu'aux pods du mandataire, et le pre-controle de `harbor
   run` passe par lui. Sans mandataire, un job opencode k8s est refuse (fail closed).
+* **index de paquets** : une tache peut declarer `[environment] allowed_hosts`, parmi les seuls
+  index que relaie le mandataire (sandbox_k8s.PROXY_RELAY_HOSTS : PyPI, Posit Package Manager).
+  Sur k8s, le mandataire est alors exige quel que soit l'agent, et ses `model_proxy_*` sont
+  passes au sandbox pour claude aussi (relais seulement : claude garde sa propre API).
 
 Une tache qui impose son modele (`[metadata].model`, ex. t11 : modele vision) part dans un job a
 part, suffixe par ce modele (opencode seulement, comme avant).
@@ -54,6 +58,7 @@ from harbor.trial.network_policy import inference_endpoint_host
 from bench.agents import BENCH_ERROR_POLICY, PROXY_DUMMY_KEY
 from bench.core.common import AGENT_ARTIFACTS, WORKDIR, WORKSPACE_EXCLUDES
 from bench.core.schema import TaskSpec
+from bench.sandbox_k8s import PROXY_RELAY_HOSTS
 
 AGENT_CLASSES = {"opencode": "bench.agents:BenchOpenCode",
                  "claude": "bench.agents:BenchClaudeCode"}
@@ -188,6 +193,24 @@ def _slug(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
+def check_task_hosts(tasks: list[TaskSpec], proxy: dict[str, Any] | None) -> None:
+    """Sur k8s, une tache n'ouvre que des index de paquets relayes par le mandataire
+    (`[environment] allowed_hosts` inclus dans PROXY_RELAY_HOSTS), et seulement s'il est la :
+    tout autre nom deviendrait un filtrage par IP (cf. sandbox_k8s)."""
+    for t in tasks:
+        if not t.allowed_hosts:
+            continue
+        unknown = sorted(set(t.allowed_hosts) - set(PROXY_RELAY_HOSTS))
+        if unknown:
+            raise ValueError(f"{t.id} : allowed_hosts hors des index relayes "
+                             f"({', '.join(unknown)}) ; relayes : {', '.join(PROXY_RELAY_HOSTS)}")
+        if proxy is None:
+            raise ValueError(f"{t.id} : ses index de paquets ({', '.join(t.allowed_hosts)}) "
+                             f"passent par le mandataire du modele ({PROXY_URL_ENV} et "
+                             f"{PROXY_SELECTOR_ENV}, ou --model-proxy-url / "
+                             "--model-proxy-selector)")
+
+
 def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: list[TaskSpec],
                tasks_dir: Path, seeds: int, workers: int, sandbox: str = "k8s",
                jobs_dir: Path = Path("jobs"), sandbox_kwargs: dict[str, Any] | None = None,
@@ -215,6 +238,8 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
             f"{PROXY_SELECTOR_ENV}, ou --model-proxy-url / --model-proxy-selector) : sans lui, "
             "la politique reseau ouvrirait l'ingress de la plateforme et l'agent detiendrait la "
             "cle. Le workflow Argo le demarre (argo/README.md).")
+    if sandbox == "k8s":
+        check_task_hosts(tasks, proxy)
     by_model: dict[str, list[TaskSpec]] = {}
     for t in tasks:
         effective = (t.model or model) if agent == "opencode" else model
@@ -226,12 +251,14 @@ def build_jobs(*, name: str, agent: str, model: str, configs: list[str], tasks: 
         env_kwargs = dict(sandbox_kwargs or {})
         if sandbox == "k8s":
             env_kwargs["campaign"] = name
+        if sandbox == "k8s" and proxy is not None:
+            # tout agent : le mandataire relaie aussi les index de paquets des taches
+            env_kwargs.update(model_proxy_host=proxy["host"],
+                              model_proxy_selector=proxy["selector"],
+                              model_proxy_port=proxy["port"])
         if agent == "opencode" and proxy is not None:
             host = proxy["host"]
             keys_env = proxy_agent_env(effective, proxy["url"])
-            if sandbox == "k8s":
-                env_kwargs.update(model_proxy_host=host, model_proxy_selector=proxy["selector"],
-                                  model_proxy_port=proxy["port"])
         else:
             host = model_host(agent, effective, environ)
             keys_env = agent_env(agent_keys(agent, effective, environ))

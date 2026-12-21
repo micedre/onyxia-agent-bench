@@ -155,18 +155,27 @@ spec:
                         workflows.argoproj.io/workflow: "{{workflow.name}}"
                 ports:
                   - { protocol: TCP, port: 8080 }
+                  - { protocol: TCP, port: 443 }
 
     # Le mandataire. La cle et l'URL de la passerelle viennent du Secret (secretKeyRef, resolu par
     # le kubelet) ; fournisseur `custom` si le modele commence par custom/, sinon `onyxia`. Sans
     # URL ou sans cle (agent claude, Secret incomplet), il repond 503 : le pre-controle d'opencode
     # echoue alors avec ce code. Amont fixe (Host, SNI, certificat verifie) : un en-tete Host de
     # l'agent ne change pas la destination. En-tetes d'authentification entrants effaces.
+    # Port 443 : relais TLS par SNI (bloc `stream`, sans dechiffrement) vers les seuls index de
+    # paquets de bench/sandbox_k8s.py PROXY_RELAY_HOSTS (meme liste, verifiee par les tests) ;
+    # un autre nom est coupe (amont 127.0.0.1:1) et journalise. Les pods d'agent des taches qui
+    # les declarent resolvent ces noms vers ce pod (hostAliases). Il tourne meme sans passerelle.
     - name: model-proxy
       daemon: true
       metadata:
         labels:
           app: onyxia-agent-bench-workflow
           bench/role: model-proxy
+      # 443 sans root (uid 101, aucune capacite) : sysctl reseau « sur », propre au pod
+      securityContext:
+        sysctls:
+          - { name: net.ipv4.ip_unprivileged_port_start, value: "443" }
       volumes:
         - name: tmp
           emptyDir:
@@ -207,6 +216,8 @@ spec:
               chat="$models"
               echo "mandataire : aucune passerelle $provider dans le Secret, 503 sur l'API"
             fi
+            resolver=$(awk '$1 == "nameserver" { print $2; exit }' /etc/resolv.conf)
+            printf '%s' "$resolver" | grep -Eq '^[0-9]+([.][0-9]+){3}$' || die "DNS du pod introuvable"
             cat > "$conf" <<EOF
             worker_processes 1;
             pid /tmp/nginx.pid;
@@ -248,8 +259,30 @@ spec:
                 location / { return 404; }
               }
             }
+            stream {
+              log_format relay '\$time_iso8601 \$remote_addr relay "\$ssl_preread_server_name" \$status \$bytes_sent \$bytes_received \$session_time';
+              access_log /dev/stdout relay;
+              resolver $resolver ipv6=off valid=60s;
+              resolver_timeout 5s;
+              map \$ssl_preread_server_name \$relay_upstream {
+                pypi.org pypi.org:443;
+                files.pythonhosted.org files.pythonhosted.org:443;
+                packagemanager.posit.co packagemanager.posit.co:443;
+                rspm-sync.rstudio.com rspm-sync.rstudio.com:443;
+                default 127.0.0.1:1;
+              }
+              server {
+                listen 443;
+                ssl_preread on;
+                preread_timeout 10s;
+                proxy_connect_timeout 15s;
+                proxy_timeout 300s;
+                proxy_pass \$relay_upstream;
+              }
+            }
             EOF
             nginx -t -q -c "$conf" || die "config nginx refusee"
+            echo "mandataire : relais TLS (443) vers pypi.org files.pythonhosted.org packagemanager.posit.co rspm-sync.rstudio.com"
             exec nginx -c "$conf" -g "daemon off;"
         env:
           - { name: MODEL, value: "{{workflow.parameters.model}}" }
@@ -263,6 +296,7 @@ spec:
             valueFrom: { secretKeyRef: { name: "{{workflow.parameters.secret_name}}", key: OPENCODE_CUSTOM_API_KEY, optional: true } }
         ports:
           - { name: http, containerPort: 8080, protocol: TCP }
+          - { name: relay, containerPort: 443, protocol: TCP }
         readinessProbe:
           httpGet: { path: /healthz, port: 8080 }
           periodSeconds: 2

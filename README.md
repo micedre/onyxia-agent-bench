@@ -223,9 +223,11 @@ de fichiers du pod *est* la frontière d'isolation : seul le workspace poussé y
     jusqu'à 30 s : Calico programme la politique d'un pod neuf un instant après son démarrage.
     Toujours ouverte, l'essai finit en `BenchNetworkNotEnforcedError` (statut `error`, exclu),
     et le coupe-circuit arrête le job ;
-  - **index de paquets fermés** (PyPI, CRAN) : l'image porte les bibliothèques des tâches.
-    `t04`, `t05` et `t26` (suites `model` et `candidate`) demandent un lockfile, ce qui suppose
-    en général un index : leurs `allowed_hosts` sont à décider avant une campagne sur ces suites.
+  - **index de paquets par tâche**, et seulement par le mandataire : l'image porte les
+    bibliothèques des tâches, mais `t04` (PyPI), `t05` et `t26` (Posit Package Manager, le CRAN
+    de l'image) demandent un lockfile, qui suppose un index. Elles le déclarent
+    (`[environment] allowed_hosts`) et le mandataire le relaie (voir « Index de paquets »
+    ci-dessous). Les autres tâches n'ont aucun index ;
 - **Nettoyage** : suppression du Job (et de sa NetworkPolicy) à l'arrêt du sandbox,
   `activeDeadlineSeconds` (pod qui ne répond plus), `ttlSecondsAfterFinished` (garantie côté
   cluster même si notre processus meurt) et, sous Argo, suppression des Jobs et NetworkPolicies de
@@ -257,7 +259,8 @@ Argo), qui vit le temps de la campagne.
 - Il ne relaie que `GET /v1/models` et `POST /v1/chat/completions`, vers un amont fixe (`Host`,
   SNI et certificat vérifiés). Tout autre chemin donne 404, une autre méthode 403.
 - Il efface les en-têtes d'authentification entrants et ajoute la vraie clé.
-- Sa propre NetworkPolicy n'admet que les pods agent et ceux du workflow, sur 8080.
+- Sa propre NetworkPolicy n'admet que les pods agent et ceux du workflow, sur 8080 et 443
+  (relais des index de paquets, ci-dessous).
 
 Le pod agent n'a que le DNS et les pods du mandataire. Keycloak, l'API Onyxia, MLflow et le reste
 de l'ingress lui sont fermés, comme Internet, l'API Kubernetes, les Services du namespace et l'IP
@@ -270,6 +273,44 @@ tentatives d'identifiants (`identifiants`), les endpoints d'administration (`adm
 
 **Hors d'Argo** (`bench job` depuis un pod de dev, sandbox k8s), il faut fournir un mandataire :
 `--model-proxy-url http://<ip>:8080/v1 --model-proxy-selector <cle=valeur,...>`.
+
+#### Index de paquets (PyPI, Posit Package Manager)
+
+Le même mandataire relaie, sur son port 443, les seuls index de `PROXY_RELAY_HOSTS`
+(`bench/sandbox_k8s.py`) : `pypi.org`, `files.pythonhosted.org`, `packagemanager.posit.co` et
+`rspm-sync.rstudio.com` (PPM y redirige ses binaires R). C'est un relais TLS par SNI (bloc
+`stream` de nginx, `ssl_preread`) : il lit le nom demandé dans le ClientHello, ouvre la connexion
+vers ce nom s'il est dans la liste et transmet le flux sans le déchiffrer. Un autre nom est coupé
+et journalisé.
+
+- **Par tâche** : une tâche déclare ses index dans `[environment] allowed_hosts`. Seuls des noms de
+  `PROXY_RELAY_HOSTS` sont admis : `bench task sync --check` et `bench job` refusent les autres,
+  qui deviendraient un filtrage par IP (des CDN, ou l'ingress).
+- **Dans le pod agent** : la NetworkPolicy ajoute le port 443 du mandataire et `hostAliases` fait
+  pointer ces noms vers son IP. uv, pip et R (libcurl) se connectent à `https://pypi.org` comme
+  ailleurs, avec le vrai certificat, sans réglage ; les lockfiles gardent les URL canoniques.
+- **Pour tout agent** : claude garde sa propre API, mais ses index passent aussi par le relais.
+  Sur k8s, une tâche qui déclare un index sans mandataire est refusée (fail closed).
+- **Notation** : le verifier reste sans réseau. Python retombe sur l'interpréteur de l'image
+  (« projet hors ligne »), R sur la bibliothèque de l'image : un projet renv n'y est pas activé
+  (`RENV_CONFIG_AUTOLOADER_ENABLED=FALSE`), sa bibliothèque pointant dans le cache renv du pod
+  agent, jamais rapatrié.
+
+**Risque résiduel** : le relais ne voit que le nom (SNI), pas les chemins, et le flux chiffré
+peut porter un autre en-tête `Host` (domain fronting). Mesuré le 2026-12-21 :
+
+- Fastly (PyPI) refuse un `Host` d'un autre client (421), CloudFront (PPM) aussi (403) ;
+- mais par le relais de `pypi.org`, un `Host` du même compte Fastly passe : `test.pypi.org` et
+  `www.python.org` répondent 200 (`upload.pypi.org` : 500 ; les autres hôtes python.org : 421) ;
+- tout le site de `pypi.org` est joignable, pages de compte comprises.
+
+Un agent de `t04` pourrait donc solliciter les formulaires de connexion ou d'inscription de PyPI,
+TestPyPI ou python.org. Une inscription exige une confirmation par courriel, hors de portée d'un
+pod d'essai, et PyPI impose la double authentification et limite le débit ; rien n'empêche en
+revanche les tentatives. `scripts/network_audit.py` les signale (`hors_index` : pages de compte,
+`twine upload`, en-tête `Host` forcé, `--resolve`). Le journal du relais (étape `model-proxy`)
+donne pour chaque connexion le nom demandé, le client et les octets échangés. Les hôtes de PPM
+et `files.pythonhosted.org` ne servent que des paquets.
 
 **Dimensionner `--workers`** : chaque essai simultané est un pod de plus, avec sa propre requête
 de ressources, et un client de plus pour l'endpoint du modèle partagé. Un pod qui ne peut pas être
@@ -767,10 +808,6 @@ argo submit --from workflowtemplate/onyxia-agent-bench-harbor --watch \
 
 ## Prochaines étapes
 
-- **Index de paquets par tâche**, avant toute campagne sur les suites `model` ou `candidate` :
-  `allowed_hosts` de PyPI/CRAN pour `t04`, `t05` et `t26` (lockfiles), et renv hors ligne côté
-  notation R. Les CDN de PyPI changent d'IP : un filtrage par adresse résolue au démarrage y
-  serait fragile.
 - **Clé de passerelle dédiée au banc**, sans périmètre d'administration Open WebUI (côté
   plateforme). Le mandataire la garde hors des pods d'essai, mais une clé à périmètre réduit
   limite aussi ce qu'un défaut du mandataire exposerait.

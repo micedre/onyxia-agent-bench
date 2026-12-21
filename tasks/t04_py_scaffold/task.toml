@@ -23,6 +23,9 @@ docker_image = "ghcr.io/micedre/onyxia-agent-bench-pod:r4.6.1-py3.13.15-2026.09.
 workdir = "/tmp/bench-cell"
 # Pod agent : DNS et hote du modele (ajoute par `bench job`), rien d'autre.
 network_mode = "allowlist"
+# Index de paquets pour figer l'environnement, relayes par le mandataire du modele
+# (bench/sandbox_k8s.py, PROXY_RELAY_HOSTS) : seulement eux, jamais d'IP.
+allowed_hosts = ["pypi.org", "files.pythonhosted.org"]
 
 [verifier]
 timeout_sec = 900.0

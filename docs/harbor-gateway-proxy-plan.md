@@ -106,6 +106,31 @@ relève du droit `networkpolicies` déjà accordé.
   - `network_audit.py` : zéro tentative d'identifiants.
 - **Puis** la campagne des 4 modèles (étape 11 de `docs/harbor-network-rebaseline-plan.md`).
 
+## Index de paquets (relais SNI), ajouté le 2026-12-21
+
+Question : le mandataire laisse-t-il les agents finir les tâches, S3 compris ? Pour S3, rien ne
+change : aucun pod d'essai n'a jamais eu d'identifiants S3, et les graders de t01, t25 et t10
+notent hors ligne (code statique, réexécution sur le miroir local `data/census`). Le vrai manque
+était les index de paquets, fermés depuis la phase 8 : `t04` (lockfile uv/pip), `t05` et `t26`
+(`renv.lock`).
+
+- **Relais** : bloc `stream` du même nginx, port 443, `ssl_preread`. Le nom demandé (SNI) choisit
+  l'amont dans un `map` fixe (`PROXY_RELAY_HOSTS` : `pypi.org`, `files.pythonhosted.org`,
+  `packagemanager.posit.co`, `rspm-sync.rstudio.com`) ; un autre nom part vers `127.0.0.1:1`
+  (coupé, journalisé). Aucun déchiffrement, donc le vrai certificat et des lockfiles aux URL
+  canoniques. `resolver` = DNS du pod, lu dans `/etc/resolv.conf`. Port 443 en uid 101 : sysctl
+  de pod `net.ipv4.ip_unprivileged_port_start=443`.
+- **Tâches** : `[environment] allowed_hosts` (champ Harbor). `bench task sync --check` et
+  `bench job` refusent un nom hors de la liste ; sur k8s, une tâche qui en déclare exige le
+  mandataire, quel que soit l'agent.
+- **Sandbox** : ces noms ne sont jamais résolus. La règle du mandataire gagne le port 443 et le
+  pod agent reçoit `hostAliases` (noms → IP du mandataire). Sans mandataire, ou avec un
+  mandataire désigné par un nom, l'essai ne part pas.
+- **Notation R** : `RENV_CONFIG_AUTOLOADER_ENABLED=FALSE` (renv 1.2.4 de l'image) pour les tests
+  testthat et les rendus. La bibliothèque d'un projet renv pointe dans le cache du pod agent,
+  jamais rapatrié ; R note avec la bibliothèque de l'image.
+- **Audit** : drapeau `hors_index` de `scripts/network_audit.py`.
+
 ## Hors du code (utilisateur)
 
 - Changer la clé de la passerelle et utiliser une clé **sans périmètre d'administration** Open
@@ -185,3 +210,25 @@ dev, puis supprimé.
 **Écart restant** : le DNS. Un agent résout encore les noms (`*.lab.sspcloud.fr` → IP de
 l'ingress) sans pouvoir s'y connecter ; une exfiltration par requêtes DNS reste théoriquement
 possible.
+
+**2026-12-21, index de paquets : unitaire et cluster.** Tests des pièces touchées verts ; la suite
+complète n'a que deux échecs, sans lien : `test_t07_frontmatter_and_layer_template_ignored`
+(Quarto dans cet environnement) et `test_reexecute_distinguishes_no_script_from_broken_script`,
+instable aussi à `e756251` (verrou `maintenance.lock` de git pendant la copie du workspace).
+Sur le cluster, pods jetables :
+
+- **Image du mandataire** : `stream_ssl_preread` compilé (aucun `load_module`), sysctl du port
+  443 accepté, `nginx -t` passe avec la config du gabarit.
+- **Pod restreint** (image des essais, politique du sandbox : DNS + mandataire sur 8080/443,
+  `hostAliases`) :
+  - passent : `https://pypi.org/simple/six/` (certificat vérifié), un fichier de
+    `files.pythonhosted.org`, `pip download six`, `uv pip compile` (requests et 4 dépendances
+    figées), `install.packages("jsonlite")` (PPM puis `rspm-sync.rstudio.com`), `renv::init()`
+    (lockfile avec `https://packagemanager.posit.co/cran/latest`), l'API du modèle sur 8080 ;
+  - coupés : `github.com` forcé vers le relais (502 au journal, 0 octet), `github.com`, une IP
+    Fastly et Keycloak en direct, le port 80 du mandataire.
+- **Notation R** : projet renv copié, cache renv masqué (comme dans le verifier). Sans le
+  correctif, `there is no package called 'testthat'` ; avec `RENV_CONFIG_AUTOLOADER_ENABLED=FALSE`,
+  `[ FAIL 0 | PASS 1 ]`.
+- **Résiduel mesuré** : par le relais de `pypi.org`, un en-tête `Host: www.python.org` répond 200
+  (même compte Fastly ; voir le README, « Index de paquets »).

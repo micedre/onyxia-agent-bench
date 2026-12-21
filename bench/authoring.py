@@ -7,8 +7,9 @@ terrain, solution) ; le reste est commun et tenu ici :
   sortirait de la tache - d'ou une COPIE de `tasks/test.sh` dans chaque tache ;
 * `[environment].docker_image` : la meme image pour toutes (`DEFAULT_POD_IMAGE`) ;
 * reseau : `[environment] network_mode = "allowlist"` (pod agent : `bench job` ajoute l'hote du
-  modele, `environment.extra_allowed_hosts` ; une tache peut declarer d'autres `allowed_hosts`,
-  ex. un index de paquets) et `[verifier.environment]` sans reseau (`VERIFIER_ENVIRONMENT`).
+  modele, `environment.extra_allowed_hosts` ; une tache peut declarer des `allowed_hosts`, les
+  seuls index de paquets que relaie le mandataire du modele, `PROXY_RELAY_HOSTS`) et
+  `[verifier.environment]` sans reseau (`VERIFIER_ENVIRONMENT`).
   Un sandbox statique comme les notres ne peut pas changer de politique entre phases : Harbor
   exige alors la meme politique pour l'agent et sa base, d'ou une table a part pour le verifier,
   sans `docker_image` (Harbor reprend l'image et les fichiers de [environment], pas les hotes du
@@ -26,7 +27,7 @@ import tomllib
 from pathlib import Path
 
 from bench.core.common import WORKDIR
-from bench.sandbox_k8s import DEFAULT_POD_IMAGE
+from bench.sandbox_k8s import DEFAULT_POD_IMAGE, PROXY_RELAY_HOSTS
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "task_template"
 CANONICAL_TEST_SH = "test.sh"          # tasks/test.sh, a cote des taches
@@ -108,6 +109,11 @@ def sync(tasks_dir: Path, *, check: bool = False, image: str = DEFAULT_POD_IMAGE
                           f"(attendu : {ENVIRONMENT_NETWORK!r})")
             fixed = set_network_mode(fixed, "environment", ENVIRONMENT_NETWORK,
                                      ENVIRONMENT_NETWORK_COMMENT)
+        hosts = raw.get("environment", {}).get("allowed_hosts") or []
+        unrelayed = sorted(set(hosts) - set(PROXY_RELAY_HOSTS))
+        if unrelayed:                                   # a corriger a la main
+            issues.append(f"{d.name}: [environment] allowed_hosts hors des index relayes par "
+                          f"le mandataire : {', '.join(unrelayed)}")
         verifier_env = raw.get("verifier", {}).get("environment")
         if verifier_env is None:
             issues.append(f"{d.name}: [verifier.environment] absente (verifier sans reseau)")

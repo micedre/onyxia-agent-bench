@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from bench.jobgen import (
     agent_env,
     agent_keys,
     build_jobs,
+    check_task_hosts,
     command,
     model_host,
     model_proxy,
@@ -25,6 +27,7 @@ from bench.jobgen import (
     select_tasks,
 )
 from bench.plugins import BREAKER_FILE
+from bench.sandbox_k8s import PROXY_RELAY_HOSTS
 
 sys.path.insert(0, str(Path(__file__).parent))
 from fake_llm import FakeLLM
@@ -156,9 +159,9 @@ def test_job_config_is_complete():
     assert "--plugin bench" in cmd and "PYTHONPATH" not in cmd
 
 
-def _context_jobs(*, model="onyxia/qwen4-35b-moe", **kw):
-    tasks = discover_tasks(REPO / "tasks")
-    return build_jobs(name="camp", model=model, configs=["C0"], tasks=list(tasks.values()),
+def _context_jobs(*, model="onyxia/qwen4-35b-moe", only=None, **kw):
+    tasks = [t for t in discover_tasks(REPO / "tasks").values() if only is None or only(t)]
+    return build_jobs(name="camp", model=model, configs=["C0"], tasks=tasks,
                       tasks_dir=REPO / "tasks", seeds=1, workers=1, **kw)
 
 
@@ -173,9 +176,34 @@ def test_k8s_opencode_refuses_to_run_without_the_proxy():
         "OPENCODE_ONYXIA_BASE_URL": "${OPENCODE_ONYXIA_BASE_URL}",
         "OPENCODE_ONYXIA_API_KEY": "${OPENCODE_ONYXIA_API_KEY}"}
     assert local[0]["environment"]["extra_allowed_hosts"] == ["llm.example.org"]
-    (claude,) = _context_jobs(agent="claude", model="claude-opus-5-5", environ={})
+    (claude,) = _context_jobs(agent="claude", model="claude-opus-5-5", environ={},
+                              only=lambda t: not t.allowed_hosts)
     assert claude["agents"][0]["env"] == {"CLAUDE_CODE_OAUTH_TOKEN": "${CLAUDE_CODE_OAUTH_TOKEN}"}
     assert "model_proxy_host" not in claude["environment"]["kwargs"]
+
+
+def test_package_indexes_of_a_task_go_through_the_proxy_for_any_agent():
+    """Une tache qui declare des index de paquets (t04 : PyPI ; t05, t26 : Posit Package
+    Manager) les obtient du mandataire, qui les relaie : pour claude aussi, dont l'API reste
+    sa propre sortie. Sans mandataire sur k8s, refus (fail closed) ; un autre nom, refus."""
+    tasks = discover_tasks(REPO / "tasks")
+    declared = {t.id: t.allowed_hosts for t in tasks.values() if t.allowed_hosts}
+    assert declared == {"t04_py_scaffold": ["pypi.org", "files.pythonhosted.org"],
+                        "t05_r_scaffold": ["packagemanager.posit.co", "rspm-sync.rstudio.com"],
+                        "t26_r_median_commit": ["packagemanager.posit.co",
+                                                "rspm-sync.rstudio.com"]}
+    assert all(set(h) <= set(PROXY_RELAY_HOSTS) for h in declared.values())
+    (claude,) = _context_jobs(agent="claude", model="claude-opus-5-5", environ=PROXY_ENV)
+    assert claude["environment"]["kwargs"] == {"campaign": "camp", **PROXY_KWARGS}
+    assert claude["environment"]["extra_allowed_hosts"] == ["api.anthropic.com"]
+    assert claude["agents"][0]["env"] == {"CLAUDE_CODE_OAUTH_TOKEN": "${CLAUDE_CODE_OAUTH_TOKEN}"}
+    with pytest.raises(ValueError, match="t04_py_scaffold.*mandataire"):
+        _context_jobs(agent="claude", model="claude-opus-5-5", environ={})
+    assert _context_jobs(agent="claude", model="claude-opus-5-5", environ={}, sandbox="local")
+    t04 = tasks["t04_py_scaffold"]
+    rogue = replace(t04, allowed_hosts=["pypi.org", "github.com"])
+    with pytest.raises(ValueError, match="github.com"):
+        check_task_hosts([rogue], {"host": "10.233.1.5"})
 
 
 def test_proxy_arguments_win_over_the_environment_and_go_together():

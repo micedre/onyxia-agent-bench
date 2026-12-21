@@ -442,6 +442,46 @@ def test_model_proxy_becomes_a_pod_selector(tmp_path, network):
         no_labels._k8s_network_policy()
 
 
+def test_package_indexes_are_relayed_by_the_proxy(tmp_path, network):
+    """Index de paquets declares par la tache : jamais resolus ni ouverts par IP (CDN). Le pod
+    agent joint le mandataire sur 443 en plus de son port, et ses noms y menent (hostAliases)."""
+    hosts = ["10.233.1.5", "pypi.org", "files.pythonhosted.org"]
+    agent = _env(tmp_path, role="agent", network_policy=_policy("allowlist", hosts), **PROXY)
+    _dns, proxy = agent._k8s_network_policy()["spec"]["egress"]
+    assert proxy == {"to": [{"podSelector": {"matchLabels": PROXY["model_proxy_selector"]}}],
+                     "ports": [{"protocol": "TCP", "port": sk.RELAY_PORT},
+                               {"protocol": "TCP", "port": 8080}]}
+    pod = agent._manifest()["spec"]["template"]["spec"]
+    assert pod["hostAliases"] == [{"ip": "10.233.1.5",
+                                   "hostnames": ["files.pythonhosted.org", "pypi.org"]}]
+    # agent claude : sa propre API reste un ipBlock, le mandataire ne sert que de relais
+    claude = _env(tmp_path, role="agent", network_policy=_policy("allowlist", [GATEWAY, "pypi.org"]),
+                  **PROXY)
+    _, api, relay = claude._k8s_network_policy()["spec"]["egress"]
+    assert "ipBlock" in str(api) and relay["ports"] == [{"protocol": "TCP", "port": sk.RELAY_PORT}]
+    # sans index declare, ni 443 ni hostAliases ; verifier sans reseau, sans hostAliases
+    plain = _env(tmp_path, role="agent", network_policy=_policy("allowlist", ["10.233.1.5"]),
+                 **PROXY)
+    assert plain._k8s_network_policy()["spec"]["egress"][1]["ports"] == [
+        {"protocol": "TCP", "port": 8080}]
+    assert "hostAliases" not in plain._manifest()["spec"]["template"]["spec"]
+    verifier = _env(tmp_path, role="verifier", network_policy=_policy("no-network"), **PROXY)
+    assert "hostAliases" not in verifier._manifest()["spec"]["template"]["spec"]
+
+
+def test_package_indexes_need_the_proxy_and_its_ip(tmp_path, network):
+    """Fail closed : un index sans mandataire n'est pas filtre par IP, l'essai ne part pas."""
+    alone = _env(tmp_path, role="agent", network_policy=_policy("allowlist", [GATEWAY, "pypi.org"]))
+    with pytest.raises(ValueError, match="mandataire"):
+        alone._k8s_network_policy()
+    with pytest.raises(ValueError, match="mandataire"):
+        alone._manifest()
+    named = _env(tmp_path, role="agent", network_policy=_policy("allowlist", ["pypi.org"]),
+                 **{**PROXY, "model_proxy_host": "proxy.ns.svc"})
+    with pytest.raises(ValueError, match="IPv4"):
+        named._k8s_network_policy()
+
+
 def _started_env(tmp_path, monkeypatch, *, policy, probe="FERME 10.0.0.1:443",
                  fail_on=None):
     """Sandbox dont kubectl, l'attente du pod et les exec sont simules ; renvoie (env, journal)."""

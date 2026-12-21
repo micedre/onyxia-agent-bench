@@ -28,6 +28,9 @@ class TaskSpec:
     # +0.27 IC95 [+0.06, +0.48] sur les taches "context", -0.04 sur les autres, +0.04 non
     # significatif sur l'ensemble : melanger les deux noyait le signal.
     suite: str = "model"
+    # Hotes que la tache ouvre a l'agent (`[environment] allowed_hosts`) : des index de paquets
+    # relayes par le mandataire du modele (sandbox_k8s.PROXY_RELAY_HOSTS).
+    allowed_hosts: list[str] = field(default_factory=list)
 
     # Disposition Harbor (bench/core/registry.py) : etat initial du workspace et notation
     # (le grader, tests/grade.py, se charge par registry.load_grade_fn).

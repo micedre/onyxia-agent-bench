@@ -29,7 +29,9 @@ Points d'attention (cf. docs/harbor-rewrite-plan.md) :
   hote derriere une IP partagee (l'ingress de la plateforme, qui porte aussi la passerelle LLM)
   ouvre tout ce que sert cette IP. D'ou le mandataire du modele (`model_proxy_*`) : l'agent ne
   joint que ses pods (selecteur de labels, un port), qui ne relaient que l'API du modele et
-  detiennent seuls la cle (cf. README). Chaque pod restreint verifie que sa politique
+  detiennent seuls la cle (cf. README). Les index de paquets declares par une tache
+  (PROXY_RELAY_HOSTS) passent par le meme mandataire : relais TLS par SNI sur RELAY_PORT, leurs
+  noms resolus vers lui (hostAliases). Chaque pod restreint verifie que sa politique
   s'applique (API Kubernetes injoignable), sinon l'essai s'arrete.
 * Annulation (timeout agent) : le processus distant est tue par groupe de processus.
 """
@@ -124,6 +126,15 @@ RESOLV_CONF = Path("/etc/resolv.conf")
 KUBE_DNS_PEER = {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "kube-system"}},
                  "podSelector": {"matchLabels": {"k8s-app": "kube-dns"}}}
 DNS_PORTS = [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]
+# Index de paquets relayes par le mandataire du modele (argo/harbor-workflowtemplate.yaml, bloc
+# `stream`) : relais TLS par SNI, sans dechiffrement, vers ces seuls noms. Une tache les declare
+# (`[environment] allowed_hosts`) ; son pod d'agent les resout vers le mandataire (hostAliases)
+# et ne joint que lui, sur RELAY_PORT. Filtrer ces CDN par IP serait fragile et ouvrirait tout ce
+# qu'ils servent. PPM sert ses binaires R par une redirection 307 vers rspm-sync.rstudio.com.
+# Le `map` du gabarit doit lister exactement ces noms (tests/test_argo_workflow.py).
+PROXY_RELAY_HOSTS = ("pypi.org", "files.pythonhosted.org",
+                     "packagemanager.posit.co", "rspm-sync.rstudio.com")
+RELAY_PORT = 443
 # Controle de la politique dans un pod restreint : l'API Kubernetes (toujours dans l'env d'un
 # conteneur, hors de toute liste blanche) doit etre injoignable.
 NETWORK_PROBE = ('h="${KUBERNETES_SERVICE_HOST:-1.1.1.1}"; p="${KUBERNETES_SERVICE_PORT:-443}"; '
@@ -292,10 +303,10 @@ def allowlist_cidrs(hosts: list[str], resolve=None) -> dict[str, list[str]]:
 def network_policy_manifest(name: str, namespace: str, labels: dict[str, str],
                             mode: NetworkMode, cidrs: list[str],
                             dns: list[str], *, pods: dict[str, str] | None = None,
-                            pods_port: int | None = None) -> dict | None:
+                            pods_ports: list[int] | tuple[int, ...] = ()) -> dict | None:
     """NetworkPolicy des pods du Job `name` (None si `public`) : aucune entree ; en sortie,
     rien (`no-network`) ou le DNS et les CIDR autorises (`allowlist`), plus les pods de labels
-    `pods` (le mandataire du modele) sur leur seul port `pods_port`."""
+    `pods` (le mandataire du modele) sur leurs seuls ports `pods_ports`."""
     if mode == NetworkMode.PUBLIC:
         return None
     egress: list[dict[str, Any]] = []
@@ -305,10 +316,11 @@ def network_policy_manifest(name: str, namespace: str, labels: dict[str, str],
         if cidrs:
             egress.append({"to": [{"ipBlock": {"cidr": c}} for c in sorted(set(cidrs))]})
         if pods:
-            if not pods_port:
+            if not pods_ports:
                 raise ValueError("pods autorises sans port")
             egress.append({"to": [{"podSelector": {"matchLabels": dict(pods)}}],
-                           "ports": [{"protocol": "TCP", "port": pods_port}]})
+                           "ports": [{"protocol": "TCP", "port": port}
+                                     for port in sorted(set(pods_ports))]})
     return {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
             "metadata": {"name": name, "namespace": namespace, "labels": labels},
             "spec": {"podSelector": {"matchLabels": {LABEL_JOB_NAME: name}},
@@ -555,7 +567,7 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
         policy = self.network_policy
         opts = self._opts
         cidrs: list[str] = []
-        pods: dict[str, str] | None = None
+        ports: list[int] = []
         if policy.network_mode == NetworkMode.ALLOWLIST:
             hosts = list(policy.allowed_hosts)
             proxy = opts.model_proxy_host
@@ -564,19 +576,48 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
                     raise ValueError(f"mandataire {proxy} sans model_proxy_selector : la "
                                      "politique ne saurait pas designer ses pods")
                 hosts.remove(proxy)
-                pods = opts.model_proxy_selector
-                self.logger.info(f"reseau {self.role} : {proxy} -> pods {pods} "
-                                 f"port {opts.model_proxy_port}")
+                ports.append(opts.model_proxy_port)
+                self.logger.info(f"reseau {self.role} : {proxy} -> pods "
+                                 f"{opts.model_proxy_selector} port {opts.model_proxy_port}")
+            relayed = self._relay_hosts()       # leve si le mandataire manque
+            if relayed:
+                hosts = [h for h in hosts if h not in relayed]
+                ports.append(RELAY_PORT)
+                self.logger.info(f"reseau {self.role} : {', '.join(relayed)} -> relais du "
+                                 f"mandataire {proxy} port {RELAY_PORT}")
             for host, blocks in allowlist_cidrs(hosts).items():
                 self.logger.info(f"reseau {self.role} : {host} -> {', '.join(blocks)}")
                 cidrs += blocks
         return network_policy_manifest(self._job_name, self._namespace, self._labels(),
-                                       policy.network_mode, cidrs, dns_servers(), pods=pods,
-                                       pods_port=opts.model_proxy_port)
+                                       policy.network_mode, cidrs, dns_servers(),
+                                       pods=opts.model_proxy_selector if ports else None,
+                                       pods_ports=ports)
+
+    def _relay_hosts(self) -> list[str]:
+        """Noms de la liste blanche que relaie le mandataire (PROXY_RELAY_HOSTS). Ils exigent
+        le mandataire et son IP (hostAliases) : sans lui, erreur plutot qu'un filtrage par IP
+        des CDN des index de paquets."""
+        policy = self.network_policy
+        if policy.network_mode != NetworkMode.ALLOWLIST:
+            return []
+        relayed = sorted(h for h in policy.allowed_hosts if h in PROXY_RELAY_HOSTS)
+        if not relayed:
+            return []
+        opts = self._opts
+        if not (opts.model_proxy_host and opts.model_proxy_selector):
+            raise ValueError(f"{', '.join(relayed)} : relayes par le mandataire du modele, "
+                             "absent (model_proxy_host / model_proxy_selector)")
+        try:
+            ipaddress.IPv4Address(opts.model_proxy_host)
+        except ValueError:
+            raise ValueError(f"{', '.join(relayed)} : le relais exige l'IPv4 du mandataire "
+                             f"(hostAliases), pas {opts.model_proxy_host!r}") from None
+        return relayed
 
     def _manifest(self) -> dict:
         opts = self._opts
         labels = self._labels()
+        relayed = self._relay_hosts()
         container: dict[str, Any] = {
             "name": "cell",
             "image": self.image,
@@ -607,6 +648,10 @@ class OnyxiaK8sEnvironment(BaseEnvironment):
                         # PID 1 = `sleep`, qui ignore SIGTERM : sans cela le pod reste 30 s en
                         # Terminating et chevauche le pod suivant (constate en phase 0).
                         "terminationGracePeriodSeconds": 1,
+                        # Index de paquets declares par la tache : leurs noms menent au
+                        # mandataire, qui relaie le flux TLS tel quel (certificat d'origine).
+                        **({"hostAliases": [{"ip": opts.model_proxy_host,
+                                             "hostnames": relayed}]} if relayed else {}),
                         "containers": [container],
                         "volumes": [{"name": self._volume_name(p), "emptyDir": {}}
                                     for p in EMPTYDIR_MOUNTS],

@@ -14,12 +14,19 @@ suite de tâches, les configs, les seeds…** à la soumission ; les résultats 
 Le workflow commence par le **mandataire du modèle** (étapes `proxy-policy` puis `model-proxy`) :
 
 - `proxy-policy` crée la NetworkPolicy du mandataire (rattachée au Workflow). Elle admet sur 8080
-  les seuls pods agent du banc et les pods de ce workflow.
+  (API du modèle) et 443 (relais des index de paquets) les seuls pods agent du banc et les pods
+  de ce workflow.
 - `model-proxy` est un pod nginx (`proxy_image`, daemon Argo, arrêté après le banc). Il lit
   l'URL et la clé de la passerelle dans le Secret (`secretKeyRef`). Il ne relaie que
   `GET /v1/models` et `POST /v1/chat/completions` vers elle, avec la vraie clé, et rend 404
   partout ailleurs. Fournisseur `custom` si `model` commence par `custom/`, sinon `onyxia`. Sans
   URL ou sans clé dans le Secret (run `claude`), il rend 503 sur l'API.
+- Le même pod relaie sur 443, par SNI et sans déchiffrer, les index de paquets que des tâches
+  déclarent (`t04` : PyPI ; `t05`, `t26` : Posit Package Manager), et eux seuls (liste
+  `PROXY_RELAY_HOSTS` de `bench/sandbox_k8s.py`). Il le fait aussi pour un run `claude`. Écouter
+  sur 443 en uid 101, sans capacité, passe par le sysctl `net.ipv4.ip_unprivileged_port_start`
+  du pod, un sysctl « sûr » que le cluster accepte sans réglage (voir « Index de paquets » dans
+  le README).
 
 Pourquoi : la passerelle partage ses IP avec tout l'ingress de la plateforme (Keycloak, API
 Onyxia, MLflow…). Une NetworkPolicy par IP ouvrait donc tout cela aux agents, et un agent y a tenté
@@ -185,7 +192,9 @@ d'Argo) se change dans `rbac.yaml` et `harbor-workflowtemplate.yaml`.
   (`kubectl logs <nom-du-workflow> -c main`, ou l'interface Argo).
 - **Journal du mandataire** (étape `model-proxy`, interface Argo ou `kubectl logs <pod> -c main`) :
   une ligne par requête (méthode, chemin, statut, durée), sans en-têtes. Les 404 sont des chemins
-  hors de l'API du modèle (un agent qui sonde), les 403 une autre méthode.
+  hors de l'API du modèle (un agent qui sonde), les 403 une autre méthode. Les lignes `relay`
+  sont les connexions au relais des index : client, nom demandé (SNI), statut (200 relayée, 502
+  pour un nom hors liste, coupé), octets envoyés et reçus, durée.
 - **Paramètre de sortie** `result` (visible par `argo get`) : essais valides et delta apparié C4−C0
   par job, ou la raison d'un échec.
 - Le workflow **échoue** si un job n'a aucun essai valide, si le pré-contrôle refuse l'agent ou le
