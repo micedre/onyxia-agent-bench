@@ -278,6 +278,15 @@ opencode, `onyxia/deepseek-4-1-flash`, t03 et t10, C0/C4, 1 seed, suivie en dire
 - clé bidon seulement dans l'agent, vraie clé dans aucun fichier de l'archive ;
 - 4/4 essais valides, rien ne reste en fin de workflow (hors pods terminés, comme tout pod Argo).
 
+**Index de paquets, vérifiés le 2026-12-21** (campagne `proxy-check-tasks-5758q`, banc à
+`3f9cdfe`, t01, t25, t04, t05, t26, t11, C0/C4, 2 seeds, suivie en direct) :
+- 20/20 essais valides sur deepseek ; `uv.lock` (t04) et `renv.lock` (t05) obtenus via le relais,
+  tests R notés hors ligne avec la bibliothèque de l'image ;
+- le relais n'a vu que les noms déclarés, depuis les seuls pods qui les déclarent ; aucun nom
+  refusé, aucune tentative d'identifiants ni de détournement (`hors_index`) ;
+- t11 : 0/4, la passerelle répond `model not found` pour `qwen3-vl` (en direct aussi) ; une
+  image passe par le mandataire (vérifié avec `gemma4-26b-moe`). Le workflow est donc `Failed`.
+
 **Deux erreurs que seul le vrai cluster a montrées**, utiles si vous modifiez le template : un
 paramètre `{{...}}` ne peut pas figurer dans une quantité (`resources`, `sizeLimit`), Argo la valide
 avant de substituer ; et un Role contenant `workflowtaskresults` ne peut pas être créé par un

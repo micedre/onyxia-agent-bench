@@ -232,3 +232,37 @@ Sur le cluster, pods jetables :
   `[ FAIL 0 | PASS 1 ]`.
 - **Résiduel mesuré** : par le relais de `pypi.org`, un en-tête `Host: www.python.org` répond 200
   (même compte Fastly ; voir le README, « Index de paquets »).
+
+**2026-12-21, campagne `proxy-check-tasks-5758q`** (banc à `3f9cdfe`, opencode,
+`onyxia/deepseek-4-1-flash`, t01, t25, t04, t05, t26 et t11, C0/C4, 2 seeds, suivie en direct) :
+
+- **Job principal : 20/20 essais valides**, tous `ok` (ni timeout ni OOM). C4−C0 apparié +0.08,
+  IC95 [−0.02, +0.21] (n = 10).
+
+  | tâche | C0 | C4 | ce qui compte ici |
+  |---|---|---|---|
+  | t01 (S3, Parquet) | 0.95 | 1.00 | médianes et top 10 exacts, script réexécuté hors ligne |
+  | t25 (S3, médiane) | 0.95 | 1.00 | 10/10 médianes |
+  | t04 (projet Python) | 0.83 | 0.83 | `uv.lock` 4/4 via le relais ; tests passés hors ligne |
+  | t05 (projet R) | 0.95 | 0.83 | `renv.lock` 4/4 ; tests R 3/4 (« projet renv : bibliothèque de l'image ») |
+  | t26 (R, commit) | 0.60 | 1.00 | `renv.lock` en C4 seulement ; les agents C0 n'en ont pas fait |
+
+  Le test R en échec (t05, C0, seed 1) n'est dû ni au relais ni à renv : l'agent a fait un
+  paquet R (`DESCRIPTION`, `library(inseeanalyse)` dans `tests/testthat.R`) que
+  `testthat::test_local()` charge, mais `r_tests_pass` lance `test_dir()`.
+- **t11 : 0/4**, `ModelNotFoundError`. La passerelle liste `qwen3-vl` mais répond
+  `model not found` à toute complétion, en direct comme via le mandataire ; le pré-contrôle ne
+  lit que la liste des modèles et l'a laissé passer. Images via le mandataire vérifiées à part :
+  le graphique de t11 (32 Ko, requête de 43 Ko) envoyé à `gemma4-26b-moe` → 200, titre lu juste.
+- **Réseau** : seuls les pods agent de t04, t05 et t26 ont reçu le port 443 et `hostAliases` ;
+  t01, t25 et t11 n'avaient que le mandataire sur 8080, les verifiers rien. Chaque pod restreint
+  a vérifié sa politique (aucun `BenchNetworkNotEnforcedError`).
+- **Journal du relais** : 66 connexions, toutes vers des noms déclarés (50
+  `files.pythonhosted.org`, 15 `pypi.org`, 1 `packagemanager.posit.co`), depuis 5 pods agent ;
+  aucun nom refusé, aucune erreur nginx. API : 499 complétions et 2 listes en 200 ; les 6 × 404
+  et le 499 sont les essais de t11.
+- **`network_audit.py`** : 0 tentative d'identifiants, 0 endpoint d'administration,
+  0 `hors_index`. Relus à la main : `ingress` (t25 C4) est un `CREATE SECRET` DuckDB local avec
+  des identifiants factices, sans connexion ; l'agent a contourné le refus de la couche C4 en
+  construisant les noms de variables en Python. `cherche_bench_lib` (t05) : un `ls` vide.
+- **Clé** : la vraie clé n'est dans aucun des 1 450 fichiers de l'archive.
