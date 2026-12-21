@@ -257,6 +257,18 @@ restants (Jobs, pods, `pods/exec`) ; le Secret du namespace arrive dans l'orches
   dépassé les 8 GiB du pod (`oom`, hors moyennes) ;
 - ni Secret ni clé dans les pods ; la clé n'apparaît dans aucun des 169 fichiers de l'archive.
 
+**Mandataire du modèle, vérifié le 2026-12-21** (campagne `proxy-check-8wxkh`, banc à `2e72c94`,
+opencode, `onyxia/deepseek-4-1-flash`, t03 et t10, C0/C4, 1 seed, suivie en direct) :
+- pré-contrôle via le mandataire ;
+- les pods agent ne sortent que vers le DNS et le mandataire (8080) ; depuis eux, Keycloak, la
+  passerelle en direct, MLflow, GitHub, l'IP de métadonnées et l'API k8s ne répondent pas (délai
+  dépassé), même en forçant l'IP de l'ingress ;
+- un agent C0 a cherché un MLflow pendant ~5 min : tout a été bloqué, et ses 12 requêtes hors API
+  au mandataire ont reçu un 404 ;
+- aucune tentative d'identifiants ni d'administration (`scripts/network_audit.py`) ;
+- clé bidon seulement dans l'agent, vraie clé dans aucun fichier de l'archive ;
+- 4/4 essais valides, rien ne reste en fin de workflow (hors pods terminés, comme tout pod Argo).
+
 **Deux erreurs que seul le vrai cluster a montrées**, utiles si vous modifiez le template : un
 paramètre `{{...}}` ne peut pas figurer dans une quantité (`resources`, `sizeLimit`), Argo la valide
 avant de substituer ; et un Role contenant `workflowtaskresults` ne peut pas être créé par un

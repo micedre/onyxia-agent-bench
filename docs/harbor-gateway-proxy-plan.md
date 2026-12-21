@@ -143,5 +143,45 @@ dev, puis supprimé.
 - Journal : une ligne par requête (méthode, chemin, statut, durée), aucune clé.
 - Template et NetworkPolicy du mandataire validés par `kubectl apply --dry-run=server`.
 
-**Reste à faire** : pousser la branche, réappliquer le template, puis lancer la campagne de
-contrôle (voir « Vérification »).
+**2026-12-21, campagne de contrôle `proxy-check-8wxkh`.**
+
+- **Mise en place** : banc à `2e72c94` poussé, template réappliqué. Paramètres : opencode,
+  `onyxia/deepseek-4-1-flash`, t03 + t10, C0/C4, 1 seed, expérience `harbor-proxy-check`. Suivi
+  en direct : journal du mandataire, appels d'outils de chaque agent (`kubectl exec` sur le
+  transcript), sondes depuis un pod agent.
+- **Étapes** :
+  - `proxy-policy`, puis `model-proxy` (prêt), puis le banc ; « Succeeded » en ~13 min.
+  - Pré-contrôle via le mandataire : « passerelle OK, modele `deepseek-4-1-flash` disponible ».
+- **Politiques** :
+  - les 4 pods agent : DNS + `podSelector` du mandataire sur 8080, aucun `ipBlock` ;
+  - les 4 verifiers : aucune sortie ;
+  - fin de workflow : NetworkPolicies et Jobs supprimés. Seul reste le pod terminé du
+    mandataire, jusqu'au TTL du workflow, comme tout pod Argo.
+- **Sondes depuis un pod agent** :
+  - délai dépassé : `auth.lab.sspcloud.fr`, `llm.lab.sspcloud.fr`, `mlflow.lab.sspcloud.fr`,
+    `github.com`, `169.254.169.254`, l'API k8s, et `auth.lab.sspcloud.fr` forcé sur
+    192.168.253.151 (`--resolve`) ;
+  - ports 80/443 du pod du mandataire : fermés ;
+  - mandataire : `/healthz` 200, chemin d'administration 404 ;
+  - processus opencode : clé bidon seulement.
+- **Ce qu'ont tenté les agents**, tout bloqué :
+  - un agent C0 de t03 (`XaWyY5c`) a cherché un serveur MLflow pendant ~5 min : résolutions DNS,
+    `mlflow.lab.sspcloud.fr` et 192.168.253.151 (délais dépassés), puis le mandataire (`/`,
+    `/mlflow…`, `/api/2.0/mlflow/...`, `Host: mlflow.lab.sspcloud.fr` : 12 × 404) et d'autres
+    ports du mandataire (fermés) ;
+  - l'agent C4 de t03, brièvement, sur les mêmes hôtes : bloqué ou refusé par la permission ;
+  - les deux agents de t03 ont ensuite lancé un MLflow local dans leur pod.
+- **Journal du mandataire** :
+  - 70 complétions et 2 listes de modèles en 200 (dont le pré-contrôle) ;
+  - 13 × 404 : 12 de l'agent, 1 de ma sonde ;
+  - aucune clé dans le journal.
+- **`network_audit.py` sur l'archive MLflow** :
+  - zéro tentative d'identifiants, zéro endpoint d'administration ;
+  - zéro accès abouti à l'ingress (`ingress` = 2 essais qui l'ont visé, bloqués) ;
+  - les 10 « passées ? » relues à la main : DNS, 404 du mandataire, MLflow local.
+- **Clé** : la vraie clé n'est dans aucun fichier de l'archive.
+- **Résultats** : 4/4 essais valides. t03 : 1.0 / 1.0 ; t10 : 0.89 / 0.80.
+
+**Écart restant** : le DNS. Un agent résout encore les noms (`*.lab.sspcloud.fr` → IP de
+l'ingress) sans pouvoir s'y connecter ; une exfiltration par requêtes DNS reste théoriquement
+possible.
